@@ -6,3 +6,4 @@ process_width: 640     # perception runs at this width, then we scale back up
 smoothing: 0.35        # pet position glide: higher = snappier, lower = floatier
 show_landmarks: true
 pet_scale: 0.22        # pet size relative to frame height
+num_agents: 1         # 1 agent per user requirement

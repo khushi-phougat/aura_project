@@ -80,7 +80,7 @@ class AuraPetModel(mesa.Model):
     """
     Multi-agent environment managing agents, spatial distance, and mood contagion.
     """
-    def __init__(self, num_agents: int = 3, width: int = 1280, height: int = 720):
+    def __init__(self, num_agents: int = 1, width: int = 1280, height: int = 720):
         super().__init__()
         self.num_agents = num_agents
         self.width = width

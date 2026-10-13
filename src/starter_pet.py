@@ -188,8 +188,9 @@ def main():
     tracker = HandTracker(model_task_path)
     gesture_recognizer = GestureRecognizer(cooldown_duration=2.0)
 
-    # Multi-agent Mesa simulation model (3 agents)
-    mesa_model = AuraPetModel(num_agents=3, width=width, height=height)
+    # Multi-agent Mesa simulation model (1 agent)
+    num_agents = cfg.get("num_agents", 1)
+    mesa_model = AuraPetModel(num_agents=num_agents, width=width, height=height)
 
     # Primary pet position tracking
     smooth = cfg.get("smoothing", 0.35)
