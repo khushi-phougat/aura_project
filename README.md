@@ -1,8 +1,14 @@
 # AURA - Starter Kit (Week 1 Milestone)
 
-Run:
-    pip install -r requirements.txt
-    python src/starter_pet.py
+Run with the virtual environment where all dependencies are installed:
+```powershell
+# Option 1: Directly using the virtual environment python:
+.\.venv\Scripts\python.exe src/starter_pet.py
+
+# Option 2: Activate the virtual environment first:
+.\.venv\Scripts\Activate.ps1
+python src/starter_pet.py
+```
 
 Controls:
     q  - quit
