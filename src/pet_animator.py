@@ -1,359 +1,387 @@
 """
-Modular Pet Animator for AURA.
+Sprite-based Frame-by-Frame Pet Animation System for AURA.
+
 Features:
-- Loads full-body cat sprite PNGs from assets/cat_sprite/ (Idle, Box3, drculacat)
-- Scales sprites cleanly to ~100x100 px with transparency (.convert_alpha())
-- Gentle bobbing motion (2-3px sine wave) for walk/approach
-- Switches to cat_in_box (Box3.png) when "hide" action is triggered
-- Perch action tilts cat slightly and lifts it up (jumping/perching)
-- Emotion state machine:
-  * Happy: bouncy gait + blush warmth + soft pink/amber tint
-  * Sad: droop scale + desaturate/blue tint
-  * Neutral: subtle breathing sine wave
-- Pre-rotated sprite cache with 15° quantization
-- Dirty bounding-box tracking and render profiling (avg render time per pet)
-- Supports standalone drawing via draw(surface, x, y) or draw(surface) with (x, y) attributes
+1. Automatically scans directory (assets/png or assets/png/cat) and loads numbered frame sequences
+   by prefix (idle, walk, run, jump, fall, hurt, slide, dead).
+2. Cycles frames at appropriate configurable speeds (idle=2fps, walk=8fps, run=12fps, jump=play once, etc.).
+3. Maps emotions to animations:
+     happy -> jump
+     neutral -> idle
+     sad -> fall
+     fearful -> hurt
+4. Maps actions to animations:
+     approach -> run (or walk if slow)
+     perch -> jump
+     hide -> slide
+     follow -> walk
+5. Facing direction handling (horizontal flip when moving left).
+6. Scales all frames to 100x100px with transparency preserved.
+7. Seamless integration with Mesa agents (AuraPetAgent) and OpenCV overlay in starter_pet.py.
 """
-import math
+
+import os
+import re
 import time
 from pathlib import Path
-from typing import Dict, Tuple, Optional, List, Any
+from typing import Dict, List, Optional, Tuple, Union
 
 import pygame
-import numpy as np
 
-# Compatible import of IK solver for debug/extensions
-try:
-    from src.ik_solver import TwoBoneIK, DEBUG_IK
-except ImportError:
-    from ik_solver import TwoBoneIK, DEBUG_IK
 
 class PetAnimator:
     """
-    Modular procedural and sprite-based animator for AURA virtual pets.
-    Now uses full-body cat sprites (100x100px) with bobbing, box hiding, and emotion tints.
+    Frame-by-frame sprite animator for AURA virtual pets.
+    Replaces procedural skeleton/rect rendering with smooth cat sprite sequences.
     """
-    def __init__(self, assets_dir: Optional[Path] = None, target_size: int = 100):
+
+    # Default animation playback rates (FPS)
+    DEFAULT_FPS: Dict[str, float] = {
+        "idle": 2.0,
+        "walk": 8.0,
+        "run": 12.0,
+        "jump": 10.0,
+        "fall": 8.0,
+        "hurt": 8.0,
+        "slide": 10.0,
+        "dead": 6.0,
+    }
+
+    # One-shot animations (play once and hold last frame or reset to idle)
+    ONE_SHOT_ANIMS = {"jump", "hurt", "dead"}
+
+    # Emotion to animation mapping
+    EMOTION_MAP: Dict[str, str] = {
+        "happy": "jump",
+        "neutral": "idle",
+        "sad": "fall",
+        "fearful": "hurt",
+    }
+
+    # Action to animation mapping
+    ACTION_MAP: Dict[str, str] = {
+        "approach": "run",
+        "perch": "jump",
+        "hide": "slide",
+        "follow": "walk",
+    }
+
+    def __init__(
+        self,
+        assets_dir: Optional[Union[str, Path]] = None,
+        target_size: Tuple[int, int] = (100, 100),
+    ):
         if not pygame.get_init():
             pygame.init()
         if pygame.display.get_surface() is None:
-            # Initialize hidden dummy video mode so .convert_alpha() succeeds in headless/GUI modes
             try:
                 pygame.display.set_mode((1, 1), pygame.HIDDEN)
             except Exception:
                 pass
 
         self.target_size = target_size
+        self.x: float = 0.0
+        self.y: float = 0.0
+        self.facing_right: bool = True
 
-        # Default position properties for test_animator and standalone usage
-        self.x = 0.0
-        self.y = 0.0
+        # State tracking
+        self.current_animation: str = "idle"
+        self.current_emotion: str = "neutral"
+        self.current_action: str = "approach"
+        self.mood_tint: Tuple[int, int, int] = (255, 255, 255)
 
-        # Locate cat sprites directory
-        if assets_dir is None:
-            # Check candidate directories
-            base_dir = Path(__file__).resolve().parent.parent
-            candidates = [
-                base_dir / "assets" / "cat_sprite" / "CatPackFree",
-                base_dir / "assets" / "cat_sprite",
-            ]
-            self.sprites_dir = candidates[0]
-            for c in candidates:
-                if c.exists() and (c / "Idle.png").exists():
-                    self.sprites_dir = c
-                    break
-        else:
-            self.sprites_dir = Path(assets_dir)
-            if (self.sprites_dir / "CatPackFree").exists():
-                self.sprites_dir = self.sprites_dir / "CatPackFree"
+        # Frame timing
+        self.current_frame_idx: int = 0
+        self.time_in_frame: float = 0.0
+        self.anim_speed_multiplier: float = 1.0
+        self.is_finished: bool = False
 
-        # Load and slice full-body cat sprites
-        self.cat_sprites: Dict[str, List[pygame.Surface]] = {}
-        self._load_cat_sprites()
+        # Profiling
+        self.avg_render_time_ms: float = 0.0
+        self._render_times: List[float] = []
 
-        # Cache for rotated parts quantized to 15 degrees: {(key, frame_idx, quantized_angle): surface}
-        self.rotation_cache: Dict[Tuple[str, int, int], pygame.Surface] = {}
+        # Find assets folder
+        self.assets_dir = self._find_assets_dir(assets_dir)
 
-        # IK solver kept for gesture extensions
-        self.ik_solver = TwoBoneIK(l1=25.0, l2=20.0)
+        # Sequences storage: { anim_name: [pygame.Surface, ...] }
+        self.animations: Dict[str, List[pygame.Surface]] = {}
+        self.flipped_animations: Dict[str, List[pygame.Surface]] = {}
 
-        # State Machine: Emotions & Actions
-        self.current_emotion = "neutral"
-        self.target_emotion = "neutral"
-        self.emotion_transition_t = 1.0  # 0.0 -> 1.0 (500ms smooth transition)
-        self.transition_duration = 0.5
+        self.load_animations()
 
-        self.current_action = "approach"
+    def _find_assets_dir(self, user_dir: Optional[Union[str, Path]]) -> Path:
+        """Locates the directory containing cat sprite frame sequences."""
+        if user_dir is not None:
+            p = Path(user_dir)
+            if p.exists():
+                # If pointing to assets/png, check if subfolder cat has frames
+                if (p / "cat").exists() and list((p / "cat").glob("*.png")):
+                    return p / "cat"
+                return p
 
-        # Parameters for emotions & movement
-        self.params = {
-            "scale_x": 1.0,
-            "scale_y": 1.0,
-            "tilt_angle": 0.0,
-            "bob_offset": 0.0,
-            "color_tint": (255, 255, 255, 255),  # for mood contagion / emotion tint
-        }
+        # Check default paths relative to this file and current working directory
+        cwd = Path.cwd()
+        here = Path(__file__).resolve().parent
+        project_root = here.parent
 
-        # Timers and counters
-        self.time_alive = 0.0
-        self.dt = 0.016
-        self.frame_timer = 0.0
-        self.current_frame_idx = 0
+        candidates = [
+            cwd / "assets" / "png" / "cat",
+            cwd / "assets" / "png",
+            project_root / "assets" / "png" / "cat",
+            project_root / "assets" / "png",
+        ]
 
-        # Hand landmark tracking
-        self.hand_pos: Optional[Tuple[float, float]] = None
-        self.is_waving = False
-        self.wave_time = 0.0
+        for cand in candidates:
+            if cand.exists() and len(list(cand.glob("*.png"))) > 0:
+                return cand
 
-        # Profiling & dirty rects
-        self.last_bbox: Optional[pygame.Rect] = None
-        self.render_times: List[float] = []
-        self.avg_render_time_ms = 0.0
+        # Fallback to default
+        return project_root / "assets" / "png" / "cat"
 
-    def _load_cat_sprites(self):
+    def load_animations(self):
         """
-        Loads sprite sheets (Idle.png, Box3.png, drculacat.png),
-        slices 32x32 frames, and scales each up to 100x100 with .convert_alpha().
+        Scans the assets directory and loads all numbered frame sequences
+        grouped by animation prefix (idle, walk, run, jump, fall, hurt, slide, dead, etc.).
+        Scales each frame to target_size (default 100x100px) and precomputes horizontal flips.
         """
-        sheet_files = {
-            "idle": "Idle.png",
-            "box": "Box3.png",
-            "drcula": "drculacat.png"
-        }
+        self.animations.clear()
+        self.flipped_animations.clear()
 
-        for key, filename in sheet_files.items():
-            filepath = self.sprites_dir / filename
-            self.cat_sprites[key] = []
-            if filepath.exists():
+        if not self.assets_dir.exists():
+            print(f"[PetAnimator] Warning: Sprite path {self.assets_dir} does not exist.")
+            self._create_fallback_frames()
+            return
+
+        png_files = list(self.assets_dir.glob("*.png"))
+        if not png_files:
+            # Check subdirectories
+            for sub in self.assets_dir.iterdir():
+                if sub.is_dir():
+                    sub_pngs = list(sub.glob("*.png"))
+                    if sub_pngs:
+                        self.assets_dir = sub
+                        png_files = sub_pngs
+                        break
+
+        # Regex pattern matching sequences like:
+        # idle_0.png, idle-1.png, Idle (1).png, walk_00.png, hurt1.png
+        pattern = re.compile(r"^([a-zA-Z]+)[\s_-]*\(?(\d+)\)?.*\.png$", re.IGNORECASE)
+
+        raw_sequences: Dict[str, List[Tuple[int, Path]]] = {}
+
+        for file_path in png_files:
+            m = pattern.match(file_path.name)
+            if m:
+                prefix = m.group(1).lower()
+                frame_num = int(m.group(2))
+                if prefix not in raw_sequences:
+                    raw_sequences[prefix] = []
+                raw_sequences[prefix].append((frame_num, file_path))
+            else:
+                # Direct prefix match without digits
+                stem = file_path.stem.lower()
+                prefix = "".join(filter(str.isalpha, stem))
+                digits = "".join(filter(str.isdigit, stem))
+                frame_num = int(digits) if digits else 0
+                if prefix:
+                    if prefix not in raw_sequences:
+                        raw_sequences[prefix] = []
+                    raw_sequences[prefix].append((frame_num, file_path))
+
+        # Sort files by frame number and load Pygame surfaces
+        for prefix, items in raw_sequences.items():
+            items.sort(key=lambda x: x[0])
+            frames = []
+            flipped_frames = []
+            for _, fpath in items:
                 try:
-                    sheet = pygame.image.load(str(filepath)).convert_alpha()
-                    sheet_w, sheet_h = sheet.get_size()
-                    # Frame size is typically height x height (32x32)
-                    frame_w = sheet_h
-                    frame_h = sheet_h
-                    num_frames = max(1, sheet_w // frame_w)
+                    surf = pygame.image.load(str(fpath))
+                    surf = surf.convert_alpha()
+                    surf = pygame.transform.smoothscale(surf, self.target_size)
+                    flipped_surf = pygame.transform.flip(surf, True, False)
 
-                    for i in range(num_frames):
-                        frame_rect = pygame.Rect(i * frame_w, 0, frame_w, frame_h)
-                        sub_surf = pygame.Surface((frame_w, frame_h), pygame.SRCALPHA)
-                        sub_surf.blit(sheet, (0, 0), frame_rect)
-                        # Scale to requested size (~100x100) using nearest-neighbor for clean pixel art
-                        scaled = pygame.transform.scale(sub_surf, (self.target_size, self.target_size))
-                        self.cat_sprites[key].append(scaled.convert_alpha())
+                    frames.append(surf)
+                    flipped_frames.append(flipped_surf)
                 except Exception as e:
-                    print(f"Warning: Failed loading {filepath}: {e}")
+                    print(f"[PetAnimator] Error loading {fpath}: {e}")
 
-            # Fallback if no frames were loaded
-            if not self.cat_sprites[key]:
-                fallback = pygame.Surface((self.target_size, self.target_size), pygame.SRCALPHA)
-                color = (179, 157, 219, 255) if key != "box" else (160, 110, 60, 255)
-                pygame.draw.rect(fallback, color, (10, 10, self.target_size - 20, self.target_size - 20), border_radius=12)
-                self.cat_sprites[key] = [fallback.convert_alpha()]
+            if frames:
+                self.animations[prefix] = frames
+                self.flipped_animations[prefix] = flipped_frames
+
+        if not self.animations:
+            print("[PetAnimator] No sequences found, creating fallback frames.")
+            self._create_fallback_frames()
+        else:
+            loaded_names = ", ".join(f"{k}({len(v)})" for k, v in self.animations.items())
+            print(f"[PetAnimator] Successfully loaded animations: {loaded_names}")
+
+    def _create_fallback_frames(self):
+        """Creates dummy color-coded frames if sprites are missing."""
+        dummy = pygame.Surface(self.target_size, pygame.SRCALPHA)
+        dummy.fill((255, 150, 50, 220))
+        pygame.draw.circle(dummy, (50, 50, 50), (35, 40), 6)
+        pygame.draw.circle(dummy, (50, 50, 50), (65, 40), 6)
+        self.animations["idle"] = [dummy]
+        self.flipped_animations["idle"] = [dummy]
+
+    def set_animation(self, anim_name: str, restart: bool = False):
+        """Sets the active animation."""
+        anim_name = anim_name.lower()
+        if anim_name not in self.animations:
+            # Fallback mappings
+            if anim_name == "run" and "walk" in self.animations:
+                anim_name = "walk"
+            elif "idle" in self.animations:
+                anim_name = "idle"
+            else:
+                anim_name = list(self.animations.keys())[0]
+
+        if self.current_animation != anim_name or restart:
+            self.current_animation = anim_name
+            self.current_frame_idx = 0
+            self.time_in_frame = 0.0
+            self.is_finished = False
 
     def set_emotion(self, emotion: str):
-        if emotion in ["happy", "neutral", "sad"]:
-            if emotion != self.target_emotion:
-                self.target_emotion = emotion
-                self.emotion_transition_t = 0.0
+        """
+        Maps emotion to animation:
+        happy -> jump, neutral -> idle, sad -> fall, fearful -> hurt
+        """
+        self.current_emotion = emotion.lower()
+        anim = self.EMOTION_MAP.get(self.current_emotion, "idle")
+        self.set_animation(anim)
 
     def set_action(self, action: str):
-        if action in ["approach", "perch", "follow", "hide"]:
-            self.current_action = action
+        """
+        Maps action to animation:
+        approach -> run/walk, perch -> jump, hide -> slide, follow -> walk
+        """
+        self.current_action = action.lower()
+        anim = self.ACTION_MAP.get(self.current_action, "idle")
+        self.set_animation(anim)
 
-    def trigger_wave(self):
-        """Playful wave or hop for OPEN_PALM gesture"""
-        self.is_waving = True
-        self.wave_time = 0.0
+    def update_state(self, emotion: Optional[str] = None, action: Optional[str] = None):
+        """
+        Resolves active animation based on action and emotion priority.
+        Actions generally determine movement unless emotion indicates high distress or joy.
+        """
+        if emotion:
+            self.current_emotion = emotion.lower()
+        if action:
+            self.current_action = action.lower()
 
-    def set_mood_tint(self, tint_rgb: Tuple[int, int, int]):
-        """Sets target color tint for mood contagion (lerped smoothly)"""
-        self.params["color_tint"] = (int(tint_rgb[0]), int(tint_rgb[1]), int(tint_rgb[2]), 255)
+        # Emotion priority when fearful or sad
+        if self.current_emotion in ("fearful", "sad"):
+            anim = self.EMOTION_MAP[self.current_emotion]
+        elif self.current_action in self.ACTION_MAP:
+            anim = self.ACTION_MAP[self.current_action]
+        elif self.current_emotion in self.EMOTION_MAP:
+            anim = self.EMOTION_MAP[self.current_emotion]
+        else:
+            anim = "idle"
 
-    def _quantize_angle(self, angle_deg: float) -> int:
-        """Quantize angle to nearest 15 degrees for CPU sprite caching"""
-        normalized = round(angle_deg / 15.0) * 15
-        return int(normalized % 360)
+        self.set_animation(anim)
 
     def update(
         self,
         dt: float = 0.016,
         emotion: Optional[str] = None,
         action: Optional[str] = None,
-        hand_pos: Optional[Tuple[float, float]] = None
+        dx: Optional[float] = None,
+        **kwargs,
     ):
         """
-        Updates state machines, animation frame cycling, and gentle bobbing motion.
+        Updates animation frame based on elapsed time dt and animation fps.
+        Handles facing direction if horizontal velocity dx is provided.
         """
-        self.dt = dt
-        self.time_alive += dt
+        # Update facing direction if movement is indicated
+        if dx is not None and abs(dx) > 0.05:
+            self.facing_right = dx > 0
 
-        if emotion:
-            self.set_emotion(emotion)
-        if action:
-            self.set_action(action)
-        if hand_pos:
-            self.hand_pos = hand_pos
+        # Update emotion/action if provided
+        if emotion is not None or action is not None:
+            self.update_state(emotion=emotion, action=action)
 
-        # Update smooth emotion transition (500ms)
-        if self.emotion_transition_t < 1.0:
-            self.emotion_transition_t = min(1.0, self.emotion_transition_t + dt / self.transition_duration)
-            if self.emotion_transition_t >= 1.0:
-                self.current_emotion = self.target_emotion
+        frames = self.animations.get(self.current_animation, [])
+        if not frames:
+            return
 
-        # Update sprite frame animation (approx 8 FPS for cat breathing/idle cycle)
-        self.frame_timer += dt
-        if self.frame_timer >= 0.125:
-            self.frame_timer = 0.0
-            self.current_frame_idx += 1
+        fps = self.DEFAULT_FPS.get(self.current_animation, 8.0) * self.anim_speed_multiplier
+        frame_duration = 1.0 / max(0.1, fps)
 
-        t_now = self.time_alive
+        self.time_in_frame += dt
 
-        # Base motion targets by emotion
-        # Happy: bouncy cadence, warm blush tint
-        # Sad: slight droop scale, blueish/desaturated tint
-        # Neutral: subtle breathing sine wave
-        if self.target_emotion == "happy":
-            t_scale_x = 1.0
-            t_scale_y = 1.04 + 0.03 * math.sin(t_now * 8.0)
-            t_tilt = 4.0 * math.sin(t_now * 3.5)
-            t_bob = -abs(math.sin(t_now * 7.0)) * 4.0
-            base_emotion_tint = (255, 235, 240) # Warm rosy blush tint
-        elif self.target_emotion == "sad":
-            t_scale_x = 0.96
-            t_scale_y = 0.88 # slight hunch
-            t_tilt = -6.0
-            t_bob = 2.0
-            base_emotion_tint = (180, 200, 240) # Melancholic blue tint
-        else: # neutral
-            # Breathing scale 1.0 -> 1.02
-            breath = 1.0 + 0.02 * (0.5 + 0.5 * math.sin(t_now * 2.5))
-            t_scale_x = breath
-            t_scale_y = breath
-            t_tilt = 1.5 * math.sin(t_now * 1.5)
-            t_bob = 0.0
-            base_emotion_tint = (255, 255, 255)
+        if self.time_in_frame >= frame_duration:
+            advance = int(self.time_in_frame // frame_duration)
+            self.time_in_frame %= frame_duration
 
-        # Action-specific adjustments:
-        # Requirement 3: Gentle bobbing motion (move whole cat up/down 2-3px in sine wave when walking/approach)
-        if self.current_action == "approach":
-            # 2.5px sine wave walking bob
-            t_bob += 2.5 * math.sin(t_now * 10.0)
-            t_tilt += 3.0 * math.sin(t_now * 10.0)
-        # Requirement 4: For "hide" action, switch to cat_in_box
-        elif self.current_action == "hide":
-            t_scale_x *= 0.90
-            t_scale_y *= 0.90
-            t_bob += 1.0 * math.sin(t_now * 35.0) # faint tremble
-            t_tilt = 0.0
-        # Requirement 5: For "perch" action, rotate idle slightly or move up to look like it's jumping
-        elif self.current_action == "perch":
-            t_tilt = -15.0 # rotate slightly
-            t_bob = -16.0 + 3.0 * math.sin(t_now * 5.0) # move up 16px to look like it's perched/jumping
-        elif self.current_action == "follow":
-            t_tilt += 8.0 # lean forward
-            t_bob += 2.0 * math.sin(t_now * 8.0)
+            if self.current_animation in self.ONE_SHOT_ANIMS:
+                if self.current_frame_idx + advance < len(frames):
+                    self.current_frame_idx += advance
+                else:
+                    self.current_frame_idx = len(frames) - 1
+                    self.is_finished = True
+            else:
+                self.current_frame_idx = (self.current_frame_idx + advance) % len(frames)
 
-        # Wave action override (OPEN_PALM gesture)
-        if self.is_waving:
-            self.wave_time += dt
-            t_tilt += 12.0 * math.sin(self.wave_time * 12.0)
-            t_bob += -8.0 * abs(math.sin(self.wave_time * 10.0))
-            if self.wave_time > 1.8:
-                self.is_waving = False
+    def set_mood_tint(self, rgb: Tuple[int, int, int]):
+        """Sets RGB tint for mood contagion visualization."""
+        self.mood_tint = rgb
 
-        # Lerp parameters smoothly
-        lerp_rate = 1.0 - math.exp(-8.0 * dt)
-        self.params["scale_x"] += (t_scale_x - self.params["scale_x"]) * lerp_rate
-        self.params["scale_y"] += (t_scale_y - self.params["scale_y"]) * lerp_rate
-        self.params["tilt_angle"] += (t_tilt - self.params["tilt_angle"]) * lerp_rate
-        self.params["bob_offset"] += (t_bob - self.params["bob_offset"]) * lerp_rate
+    def get_current_frame(self) -> pygame.Surface:
+        """Returns the current surface frame with appropriate facing direction."""
+        anim_dict = self.animations if self.facing_right else self.flipped_animations
+        frames = anim_dict.get(self.current_animation, [])
+        if not frames:
+            frames = list(anim_dict.values())[0] if anim_dict else []
+        if not frames:
+            return pygame.Surface(self.target_size, pygame.SRCALPHA)
 
-        # If not manually overridden by mood contagion, blend emotion tint
-        if self.params["color_tint"] == (255, 255, 255, 255) or self.params["color_tint"][:3] in [(255, 235, 240), (180, 200, 240)]:
-            self.params["color_tint"] = (base_emotion_tint[0], base_emotion_tint[1], base_emotion_tint[2], 255)
+        idx = min(self.current_frame_idx, len(frames) - 1)
+        frame = frames[idx]
+
+        # Apply tint if not pure white
+        if self.mood_tint != (255, 255, 255):
+            tinted = frame.copy()
+            tint_surface = pygame.Surface(self.target_size, pygame.SRCALPHA)
+            tint_surface.fill((*self.mood_tint, 255))
+            tinted.blit(tint_surface, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+            return tinted
+
+        return frame
 
     def draw(
         self,
         surface: pygame.Surface,
         x: Optional[float] = None,
         y: Optional[float] = None,
-        debug_ik: Optional[bool] = None
+        **kwargs,
     ) -> pygame.Rect:
         """
-        Draws the cat sprite scaled to ~100x100px.
-        Supports both draw(surface) using internal self.x/self.y and draw(surface, x, y).
+        Renders the active pet sprite onto the target surface.
+        x, y: Top-left or center position. If not supplied, uses self.x, self.y.
+        Returns the bounding Rect of the drawn sprite.
         """
-        t_start = time.perf_counter()
+        t0 = time.perf_counter()
 
-        # Coordinate resolution
-        draw_x = float(x if x is not None else self.x)
-        draw_y = float(y if y is not None else self.y)
+        pos_x = x if x is not None else self.x
+        pos_y = y if y is not None else self.y
 
-        # Apply bobbing motion offset (Requirement 3 & 5)
-        pos_y = draw_y + self.params["bob_offset"]
-        pos_x = draw_x
+        frame = self.get_current_frame()
+        w, h = self.target_size
 
-        # Select sprite set:
-        # Requirement 4: For "hide" action, switch to cat_in_box image
-        if self.current_action == "hide":
-            sprite_set = self.cat_sprites.get("box", self.cat_sprites["idle"])
-            set_key = "box"
-        else:
-            sprite_set = self.cat_sprites.get("idle", [])
-            set_key = "idle"
+        # Render centered at pos_x, pos_y
+        render_x = int(pos_x - w / 2)
+        render_y = int(pos_y - h / 2)
 
-        if not sprite_set:
-            return pygame.Rect(int(pos_x), int(pos_y), self.target_size, self.target_size)
+        rect = pygame.Rect(render_x, render_y, w, h)
+        surface.blit(frame, (render_x, render_y))
 
-        frame_idx = self.current_frame_idx % len(sprite_set)
-        base_frame = sprite_set[frame_idx]
+        render_duration_ms = (time.perf_counter() - t0) * 1000.0
+        self._render_times.append(render_duration_ms)
+        if len(self._render_times) > 30:
+            self._render_times.pop(0)
+        self.avg_render_time_ms = sum(self._render_times) / len(self._render_times)
 
-        # Apply breathing / emotion scaling
-        cur_w = max(10, int(self.target_size * self.params["scale_x"]))
-        cur_h = max(10, int(self.target_size * self.params["scale_y"]))
-        if (cur_w, cur_h) != (self.target_size, self.target_size):
-            rendered_surf = pygame.transform.scale(base_frame, (cur_w, cur_h))
-        else:
-            rendered_surf = base_frame
-
-        # Apply quantized rotation (Requirement 5 for perch tilt, walk tilt, etc.)
-        angle = self._quantize_angle(self.params["tilt_angle"])
-        cache_key = (set_key, frame_idx, angle)
-        if angle != 0:
-            if cache_key in self.rotation_cache:
-                final_surf = self.rotation_cache[cache_key]
-            else:
-                final_surf = pygame.transform.rotate(rendered_surf, angle).convert_alpha()
-                self.rotation_cache[cache_key] = final_surf
-        else:
-            final_surf = rendered_surf
-
-        # Position sprite centered at (pos_x, pos_y)
-        w, h = final_surf.get_size()
-        top_left_x = int(pos_x - w * 0.5)
-        top_left_y = int(pos_y - h * 0.5)
-
-        # Blit main cat sprite
-        surface.blit(final_surf, (top_left_x, top_left_y))
-
-        # Emotion & Mood contagion tint overlay (Requirement 7)
-        tint = self.params["color_tint"]
-        if tint[:3] != (255, 255, 255):
-            tint_surf = pygame.Surface((w, h), pygame.SRCALPHA)
-            tint_surf.fill((tint[0], tint[1], tint[2], 255))
-            # Multiply blend preserves alpha transparency
-            surface.blit(tint_surf, (top_left_x, top_left_y), special_flags=pygame.BLEND_RGBA_MULT)
-
-        # Dirty bounding-box tracking
-        pad = 4
-        bbox = pygame.Rect(top_left_x - pad, top_left_y - pad, w + pad * 2, h + pad * 2)
-        self.last_bbox = bbox
-
-        # Performance profiling (RQ4)
-        render_ms = (time.perf_counter() - t_start) * 1000.0
-        self.render_times.append(render_ms)
-        if len(self.render_times) > 60:
-            self.render_times.pop(0)
-        self.avg_render_time_ms = sum(self.render_times) / len(self.render_times)
-
-        return bbox
+        return rect

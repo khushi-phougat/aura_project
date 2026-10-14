@@ -21,7 +21,6 @@ import yaml
 
 from pet_animator import PetAnimator
 from mesa_pet_agent import AuraPetModel
-from ik_solver import DEBUG_IK
 
 # ---------- Load config ----------
 config_path = Path(__file__).parent.parent / "configs" / "config.yaml"
@@ -196,7 +195,15 @@ def main():
     smooth = cfg.get("smoothing", 0.35)
     primary_pet = mesa_model.agents_list[0]
     primary_pet.x = width // 2
-    primary_pet.y = height // 2
+    primary_pet.y = height * 0.7  # Start near ground level
+    
+    # Pet spawn & movement state
+    pet_spawned = False
+    patrol_direction = 1.0
+    patrol_speed = 90.0
+    wander_target_x = float(primary_pet.x)
+    wander_target_y = float(primary_pet.y)
+    wander_timer = 0.0
 
     # Pygame surface setup for modular pet rendering
     pygame.init()
@@ -206,7 +213,8 @@ def main():
     cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
 
     print("Running AURA! Press 'q' or close window to quit.")
-    print("Keyboard shortcuts: '1'->Happy, '2'->Sad, '3'->Neutral | 'p'->Perch, 'h'->Hide, 'a'->Approach | 'd'->Toggle IK Debug")
+    print("Show your OPEN PALM once to spawn the cat! Then it will stay and wander continuously.")
+    print("Keyboard shortcuts: '1'->Happy, '2'->Sad, '3'->Neutral | 'p'->Perch, 'h'->Hide, 'a'->Approach | 's'->Spawn/Despawn")
 
     prev_time = time.time()
     debug_ik_active = False
@@ -255,21 +263,16 @@ def main():
                 index8 = lm[8]
                 hand_index8_pos = (index8.x * frame.shape[1], index8.y * frame.shape[0])
 
-                # Smooth movement towards target hand position
-                primary_pet.x += (tx - primary_pet.x) * (1.0 - smooth)
-                primary_pet.y += (ty - primary_pet.y) * (1.0 - smooth)
-
-                # Gesture classification with 2.0s cooldown
+                # Gesture classification
                 detected_gesture = gesture_recognizer.classify(lm, t0)
 
-                # Map gestures to pet actions & emotions:
-                # 4. Gesture Mirroring:
-                # - OPEN_PALM: wave right front leg (rotate 90° + oscillate)
-                # - FIST: trigger hide animation
-                # - PEACE: head tilt + happy eyes
-                # - POINT: head rotates toward hand orientation
+                # Spawn pet when palm is detected
                 if detected_gesture == "OPEN_PALM":
-                    primary_pet.animator.trigger_wave()
+                    if not pet_spawned:
+                        pet_spawned = True
+                        primary_pet.x = tx
+                        primary_pet.y = ty
+                        print("[AURA] Pet summoned by OPEN PALM!")
                     primary_pet.action = "approach"
                 elif detected_gesture == "FIST":
                     primary_pet.action = "hide"
@@ -278,10 +281,52 @@ def main():
                 elif detected_gesture == "POINT":
                     primary_pet.action = "follow"
 
+                # If pet is spawned and hand is present, gently guide towards hand when approaching or following
+                if pet_spawned and detected_gesture in ("OPEN_PALM", "POINT"):
+                    dx_hand = tx - primary_pet.x
+                    dy_hand = ty - primary_pet.y
+                    primary_pet.x += dx_hand * 0.08
+                    primary_pet.y += dy_hand * 0.08
+                    if abs(dx_hand) > 1.0:
+                        patrol_direction = 1.0 if dx_hand > 0 else -1.0
+
             # Step Mesa multi-agent model (behavior + mood)
             mesa_model.step()
-            # Update spatial mood contagion (within 100px lerp blue)
+            # Update spatial mood contagion
             mesa_model.update_mood_contagion(dt, distance_threshold=100.0, mood_threshold=0.4)
+
+            # Continuous autonomous wandering when pet is spawned
+            dx_pet = 0.0
+            if pet_spawned:
+                # If hand is not actively pulling the pet, do natural wandering
+                if not lm or detected_gesture not in ("OPEN_PALM", "POINT"):
+                    wander_timer += dt
+                    if wander_timer > 3.0:
+                        wander_timer = 0.0
+                        # Pick new destination or change action
+                        if np.random.rand() < 0.3:
+                            patrol_direction *= -1.0
+
+                    # Move based on active action
+                    if primary_pet.action in ("approach", "follow"):
+                        current_speed = patrol_speed * (1.4 if primary_pet.action == "approach" else 0.8)
+                        dx_pet = patrol_direction * current_speed * dt
+                        primary_pet.x += dx_pet
+                    elif primary_pet.action == "hide":
+                        # Slide a bit then stay
+                        dx_pet = patrol_direction * patrol_speed * 0.5 * dt
+                        primary_pet.x += dx_pet
+                    else: # perch, idle
+                        dx_pet = 0.0
+
+                    # Keep pet within screen bounds & bounce
+                    min_x, max_x = 70.0, width - 70.0
+                    if primary_pet.x <= min_x:
+                        primary_pet.x = min_x
+                        patrol_direction = 1.0
+                    elif primary_pet.x >= max_x:
+                        primary_pet.x = max_x
+                        patrol_direction = -1.0
 
             # Clear pet render overlay surface
             pet_render_surface.fill((0, 0, 0, 0))
@@ -291,15 +336,16 @@ def main():
             pet_render_times = []
 
             for i, agent in enumerate(mesa_model.agents_list):
-                # Update main loop: animator.update(dt, emotion, action, hand_pos)
-                target_perch = hand_index8_pos if (i == 0 and agent.action == "perch") else None
-                gaze_target = hand_pos if i == 0 else (primary_pet.x, primary_pet.y)
+                # Only render primary pet if spawned (other swarm agents spawn as normal)
+                if i == 0 and not pet_spawned:
+                    continue
 
+                agent.animator.facing_right = (patrol_direction > 0)
                 agent.animator.update(
                     dt=dt,
                     emotion=agent.emotion,
                     action=agent.action,
-                    hand_pos=target_perch or gaze_target
+                    dx=dx_pet if i == 0 else None,
                 )
 
                 # Draw pet: animator.draw(surface, x, y)
@@ -307,13 +353,11 @@ def main():
                     surface=pet_render_surface,
                     x=agent.x,
                     y=agent.y,
-                    debug_ik=debug_ik_active
                 )
                 dirty_rects.append(bbox)
                 pet_render_times.append(agent.animator.avg_render_time_ms)
 
             # Composite Pygame RGBA surface onto OpenCV BGR frame (CPU-optimized)
-            # Use bounding boxes / dirty rect union to only convert updated regions
             if hasattr(pygame.image, "tobytes"):
                 rgba_bytes = pygame.image.tobytes(pet_render_surface, "RGBA")
             else:
@@ -323,24 +367,27 @@ def main():
 
             # Alpha blend onto OpenCV frame
             rgb_pet = rgba_np[:, :, :3]
-            # Convert RGB to BGR for cv2
             bgr_pet = cv2.cvtColor(rgb_pet, cv2.COLOR_RGB2BGR)
             frame[:] = (bgr_pet * alpha_mask + frame * (1.0 - alpha_mask)).astype(np.uint8)
 
-            # Performance Evaluation Overlays (RQ4 Evaluation)
+            # Performance Evaluation Overlays
             fps = 1.0 / max(dt, 1e-6)
-            avg_pet_ms = sum(pet_render_times) / max(1, len(pet_render_times))
+            avg_pet_ms = sum(pet_render_times) / max(1, len(pet_render_times)) if pet_render_times else 0.0
 
             cv2.putText(frame, f"FPS: {fps:5.1f}", (20, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 255, 0), 2)
-            cv2.putText(frame, f"Avg Render/Pet: {avg_pet_ms:4.2f} ms", (20, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 255, 255), 2)
+            status_text = "PET ACTIVE" if pet_spawned else "SHOW PALM TO SUMMON"
+            status_color = (0, 255, 100) if pet_spawned else (0, 165, 255)
+            cv2.putText(frame, f"Status: {status_text}", (20, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.65, status_color, 2)
             cv2.putText(frame, f"Gesture: {detected_gesture}", (20, 95), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 200, 100), 2)
-            cv2.putText(frame, f"Action: {primary_pet.action} | Emotion: {primary_pet.emotion}", (20, 125), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (200, 255, 100), 2)
+            if pet_spawned:
+                cv2.putText(frame, f"Action: {primary_pet.action} | Emotion: {primary_pet.emotion}", (20, 125), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (200, 255, 100), 2)
 
             # Mood status badges for agents
-            for idx, ag in enumerate(mesa_model.agents_list):
-                tint_color = (0, 165, 255) if ag.mood >= 0.4 else (255, 100, 50)
-                badge_text = f"Agent {idx}: mood={ag.mood:.2f}"
-                cv2.putText(frame, badge_text, (int(ag.x - 45), int(ag.y - 45)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, tint_color, 1)
+            if pet_spawned:
+                for idx, ag in enumerate(mesa_model.agents_list):
+                    tint_color = (0, 165, 255) if ag.mood >= 0.4 else (255, 100, 50)
+                    badge_text = f"Agent {idx}: mood={ag.mood:.2f}"
+                    cv2.putText(frame, badge_text, (int(ag.x - 45), int(ag.y - 45)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, tint_color, 1)
 
             cv2.imshow(window_name, frame)
 
@@ -362,8 +409,9 @@ def main():
                 primary_pet.action = "hide"
             elif key == ord("a"):
                 primary_pet.action = "approach"
-            elif key == ord("d"):
-                debug_ik_active = not debug_ik_active
+            elif key == ord("s"):
+                pet_spawned = not pet_spawned
+                print(f"[AURA] Pet spawn toggled: {pet_spawned}")
 
             if cv2.getWindowProperty(window_name, cv2.WND_PROP_VISIBLE) < 1:
                 break

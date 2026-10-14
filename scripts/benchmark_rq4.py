@@ -20,7 +20,6 @@ import cv2
 
 from pet_animator import PetAnimator
 from mesa_pet_agent import AuraPetModel
-from ik_solver import TwoBoneIK
 
 def run_benchmark():
     pygame.init()
