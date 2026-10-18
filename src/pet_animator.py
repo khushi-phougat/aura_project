@@ -47,10 +47,9 @@ class PetAnimator:
         "dead": 6.0,
     }
 
-    # One-shot animations (play once and hold last frame)
-    # Loop animations: idle, walk, run, hurt, slide, jump_fall (combined arc loop)
-    # Play-once-and-hold: jump, fall, dead (standalone)
-    ONE_SHOT_ANIMS = {"jump", "fall", "dead"}
+    # One-shot animations (play once and hold last frame or finish)
+    # Standalone one-shot: jump, fall, dead, hurt
+    ONE_SHOT_ANIMS = {"jump", "fall", "dead", "hurt"}
 
     # Emotion to animation mapping
     EMOTION_MAP: Dict[str, str] = {

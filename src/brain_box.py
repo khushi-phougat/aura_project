@@ -91,6 +91,8 @@ class BrainBox:
         overlay_timer: float = 0.0,
         is_looping: bool = True,
         is_holding: bool = False,
+        detected_gesture: str = "NONE",
+        cat_status: str = "ALIVE",
     ):
         """Draws the Animation State Sidebar."""
         surf = self.surface
@@ -128,6 +130,26 @@ class BrainBox:
 
         val_anim = self.font_bold.render(anim_title, True, anim_color)
         surf.blit(val_anim, (x_pad + 4, y))
+        y += 22
+
+        # Cat Status & Spawn State
+        lbl_status = self.font.render("Cat Status:", True, self.MUTED_TEXT)
+        surf.blit(lbl_status, (x_pad, y))
+        y += 18
+
+        status_color = self.GREEN_TEXT if cat_status.upper() in ("ACTIVE", "ALIVE", "SPAWNED", "HAPPY") else (self.RED_TEXT if "DEAD" in cat_status.upper() or "DESPAWN" in cat_status.upper() or "HIDDEN" in cat_status.upper() else self.YELLOW_TEXT)
+        val_status = self.font_bold.render(cat_status, True, status_color)
+        surf.blit(val_status, (x_pad + 4, y))
+        y += 22
+
+        # Detected Hand Gesture
+        lbl_gest = self.font.render("Detected Gesture:", True, self.MUTED_TEXT)
+        surf.blit(lbl_gest, (x_pad, y))
+        y += 18
+
+        gest_color = self.HEADER_COLOR if detected_gesture != "NONE" else self.MUTED_TEXT
+        val_gest = self.font_bold.render(detected_gesture, True, gest_color)
+        surf.blit(val_gest, (x_pad + 4, y))
         y += 22
 
         # Frame: 3/6
@@ -200,10 +222,10 @@ class BrainBox:
         pygame.draw.line(surf, (51, 65, 85), (x_pad, y_footer), (self.WIDTH - x_pad, y_footer), 1)
         y_footer += 8
 
-        lbl_f1 = self.font_small.render("1-3: Idle, Walk, Run", True, self.MUTED_TEXT)
-        lbl_f2 = self.font_small.render("4-5: Jump, Fall", True, self.MUTED_TEXT)
-        lbl_f3 = self.font_small.render("6-8: Hurt, Slide, Dead", True, self.MUTED_TEXT)
-        lbl_f4 = self.font_small.render("Space: +1 | Bksp: -1", True, self.MUTED_TEXT)
+        lbl_f1 = self.font_small.render("Palm: Spawn cat (bottom/side)", True, self.MUTED_TEXT)
+        lbl_f2 = self.font_small.render("Fist: Play dead & disappear", True, self.MUTED_TEXT)
+        lbl_f3 = self.font_small.render("Thumbs Up: Reward (+1)", True, self.MUTED_TEXT)
+        lbl_f4 = self.font_small.render("Thumbs Down: Punish (-1)", True, self.MUTED_TEXT)
 
         surf.blit(lbl_f1, (x_pad, y_footer))
         surf.blit(lbl_f2, (x_pad, y_footer + 14))
@@ -223,6 +245,8 @@ class BrainBox:
         overlay_timer: float = 0.0,
         is_looping: bool = True,
         is_holding: bool = False,
+        detected_gesture: str = "NONE",
+        cat_status: str = "ALIVE",
         force_draw: bool = False
     ):
         """Updates Brain Box cache at 5Hz or when dirty and blits to target surface."""
@@ -241,6 +265,8 @@ class BrainBox:
                 overlay_timer=overlay_timer,
                 is_looping=is_looping,
                 is_holding=is_holding,
+                detected_gesture=detected_gesture,
+                cat_status=cat_status,
             )
 
         surface.blit(self.surface, (self.x, self.y))

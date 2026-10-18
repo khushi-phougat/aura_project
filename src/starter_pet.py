@@ -25,6 +25,7 @@ Features:
    - Left Sidebar (250px): Multimodal Chat Box
    - Center Viewport: Camera feed with clipped pet animations
 """
+import os
 import sys
 import time
 import urllib.request
@@ -62,27 +63,56 @@ def draw_custom_landmarks(image, landmarks):
 
 
 class HandTracker:
-    def __init__(self, model_path):
+    def __init__(self, model_path=None, gesture_model_path=None):
         self.use_solutions = hasattr(mp, "solutions") and hasattr(mp.solutions, "hands")
-        if self.use_solutions:
-            self.mp_hands = mp.solutions.hands
-            self.detector = self.mp_hands.Hands(
-                static_image_mode=False,
-                max_num_hands=1,
-                min_detection_confidence=0.6,
-                min_tracking_confidence=0.5,
-            )
-            self.mp_draw = mp.solutions.drawing_utils
+        self.recognizer = None
+        self.detector = None
+        
+        # Check gesture recognizer model first
+        if gesture_model_path is None:
+            gesture_model_path = Path(__file__).parent.parent / "models" / "gesture_recognizer.task"
         else:
-            model_file = Path(model_path)
+            gesture_model_path = Path(gesture_model_path)
+
+        if not gesture_model_path.exists():
+            print(f"Downloading gesture recognizer model to {gesture_model_path}...")
+            gesture_model_path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                url = "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task"
+                urllib.request.urlretrieve(url, str(gesture_model_path))
+            except Exception as e:
+                print(f"Warning: could not download gesture recognizer: {e}")
+
+        from mediapipe.tasks import python
+        from mediapipe.tasks.python import vision
+
+        if gesture_model_path.exists():
+            try:
+                base_options = python.BaseOptions(model_asset_path=str(gesture_model_path))
+                options = vision.GestureRecognizerOptions(
+                    base_options=base_options,
+                    running_mode=vision.RunningMode.IMAGE,
+                    num_hands=1,
+                    min_hand_detection_confidence=0.5,
+                    min_hand_presence_confidence=0.5,
+                )
+                self.recognizer = vision.GestureRecognizer.create_from_options(options)
+                print("GestureRecognizer initialized successfully.")
+            except Exception as e:
+                print(f"Failed to load GestureRecognizer: {e}")
+
+        # Fallback to HandLandmarker if GestureRecognizer is unavailable
+        if self.recognizer is None:
+            if model_path is None:
+                model_file = Path(__file__).parent.parent / "models" / "hand_landmarker.task"
+            else:
+                model_file = Path(model_path)
             if not model_file.exists():
                 print(f"Downloading hand landmarker model to {model_file}...")
                 model_file.parent.mkdir(parents=True, exist_ok=True)
                 url = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
                 urllib.request.urlretrieve(url, str(model_file))
 
-            from mediapipe.tasks import python
-            from mediapipe.tasks.python import vision
             base_options = python.BaseOptions(model_asset_path=str(model_file))
             options = vision.HandLandmarkerOptions(
                 base_options=base_options,
@@ -93,36 +123,118 @@ class HandTracker:
             )
             self.detector = vision.HandLandmarker.create_from_options(options)
 
+    def _heuristic_gesture(self, landmarks):
+        """Rule-based gesture classifier for landmarks as fallback or reinforcement."""
+        def dist(p1, p2):
+            return np.sqrt((p1.x - p2.x)**2 + (p1.y - p2.y)**2 + (p1.z - p2.z)**2)
+
+        wrist = landmarks[0]
+        finger_tips = [8, 12, 16, 20]
+        finger_pips = [6, 10, 14, 18]
+
+        extended = []
+        for tip, pip in zip(finger_tips, finger_pips):
+            d_tip_wrist = dist(landmarks[tip], wrist)
+            d_pip_wrist = dist(landmarks[pip], wrist)
+            extended.append(d_tip_wrist > d_pip_wrist)
+
+        thumb_tip = landmarks[4]
+        thumb_mcp = landmarks[2]
+        d_thumb_wrist = dist(thumb_tip, wrist)
+        d_thumb_mcp = dist(thumb_mcp, wrist)
+        thumb_extended = d_thumb_wrist > d_thumb_mcp
+
+        num_ext = sum(extended)
+
+        if num_ext >= 4:
+            return "OPEN_PALM"
+
+        # Check thumbs up / down
+        if num_ext <= 1:
+            # Upwards thumb: thumb tip is significantly higher (lower y) than index MCP
+            if thumb_tip.y < landmarks[5].y - 0.04 and thumb_tip.y < landmarks[8].y and thumb_extended:
+                return "THUMBS_UP"
+            # Downwards thumb: thumb tip is significantly lower (higher y) than index MCP / wrist
+            elif thumb_tip.y > landmarks[5].y + 0.04 and thumb_tip.y > landmarks[8].y and thumb_extended:
+                return "THUMBS_DOWN"
+            elif num_ext == 0:
+                return "FIST"
+
+        return "NONE"
+
     def process(self, rgb_image):
-        if self.use_solutions:
-            res = self.detector.process(rgb_image)
-            if res.multi_hand_landmarks:
-                return res.multi_hand_landmarks[0].landmark
-            return None
-        else:
-            rgb_cont = np.ascontiguousarray(rgb_image)
-            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_cont)
+        """Processes RGB image and returns (landmarks, gesture_name, score)."""
+        rgb_cont = np.ascontiguousarray(rgb_image)
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_cont)
+
+        if self.recognizer is not None:
+            res = self.recognizer.recognize(mp_image)
+            landmarks = res.hand_landmarks[0] if res.hand_landmarks else None
+            gesture_name = "NONE"
+            score = 0.0
+
+            if res.gestures and res.gestures[0]:
+                top_g = res.gestures[0][0]
+                category = top_g.category_name
+                score = top_g.score
+                if category == "Open_Palm":
+                    gesture_name = "OPEN_PALM"
+                elif category == "Closed_Fist":
+                    gesture_name = "FIST"
+                elif category == "Thumb_Up":
+                    gesture_name = "THUMBS_UP"
+                elif category == "Thumb_Down":
+                    gesture_name = "THUMBS_DOWN"
+                elif category not in ("None", "Unrecognized"):
+                    gesture_name = category.upper()
+
+            # If gesture recognizer is unsure (e.g. None or low score), try heuristic on landmarks
+            if gesture_name in ("NONE", "None") and landmarks is not None:
+                h_name = self._heuristic_gesture(landmarks)
+                if h_name != "NONE":
+                    gesture_name = h_name
+                    score = 0.85
+
+            return landmarks, gesture_name, score
+
+        elif self.detector is not None:
             res = self.detector.detect(mp_image)
             if res.hand_landmarks:
-                return res.hand_landmarks[0]
-            return None
+                landmarks = res.hand_landmarks[0]
+                gesture_name = self._heuristic_gesture(landmarks)
+                return landmarks, gesture_name, 0.85
+            return None, "NONE", 0.0
+
+        return None, "NONE", 0.0
 
     def draw_landmarks(self, frame, landmarks):
-        if self.use_solutions:
-            class DummyHand:
-                def __init__(self, lm): self.landmark = lm
-            self.mp_draw.draw_landmarks(frame, DummyHand(landmarks), self.mp_hands.HAND_CONNECTIONS)
-        else:
-            draw_custom_landmarks(frame, landmarks)
+        draw_custom_landmarks(frame, landmarks)
 
     def close(self):
-        if hasattr(self.detector, "close"):
-            self.detector.close()
+        """Close MediaPipe detectors safely without blocking process exit on telemetry timeouts."""
+        import threading
+        def _do_close():
+            try:
+                if self.recognizer and hasattr(self.recognizer, "close"):
+                    self.recognizer.close()
+            except Exception:
+                pass
+            try:
+                if self.detector and hasattr(self.detector, "close"):
+                    self.detector.close()
+            except Exception:
+                pass
+
+        # Run close in a daemon thread so an offline/blocked Google telemetry uploader never hangs exit
+        t = threading.Thread(target=_do_close, daemon=True)
+        t.start()
+        t.join(timeout=0.3)
 
 
 def init_camera(preferred_idx=0, width=640, height=480):
-    """Attempt to open camera capped at 640x480 max for performance."""
-    backends = [cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY] if sys.platform == "win32" else [cv2.CAP_ANY]
+    """Attempt to open camera capped at 640x480 max for performance, prioritizing MSMF on Windows."""
+    # On Windows, cv2.CAP_MSMF achieves smooth 30 FPS webcam capture, whereas CAP_DSHOW defaults to 14 FPS.
+    backends = [cv2.CAP_MSMF, cv2.CAP_ANY, cv2.CAP_DSHOW] if sys.platform == "win32" else [cv2.CAP_ANY]
     indices_to_try = [preferred_idx] + [i for i in range(4) if i != preferred_idx]
 
     for idx in indices_to_try:
@@ -132,11 +244,13 @@ def init_camera(preferred_idx=0, width=640, height=480):
                 if cap.isOpened():
                     cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
                     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+                    cap.set(cv2.CAP_PROP_FPS, 30)
 
                     for _ in range(5):
                         ok, frame = cap.read()
                         if ok and frame is not None and isinstance(frame, np.ndarray) and frame.size > 0 and frame.ndim == 3:
-                            print(f"Successfully opened camera on index {idx} at {width}x{height}")
+                            backend_name = "MSMF" if backend == cv2.CAP_MSMF else ("DSHOW" if backend == cv2.CAP_DSHOW else "ANY")
+                            print(f"Successfully opened camera on index {idx} ({backend_name}) at {width}x{height} (Target: 30 FPS)")
                             return cap
                         time.sleep(0.04)
                     cap.release()
@@ -226,26 +340,42 @@ def main():
     pet = PetAnimator(target_size=(180, 180))
 
     # Direct Animation State Management
-    # Raw animations: "idle", "walk", "run", "jump", "fall", "hurt", "slide", "dead"
-    # Loop animations: idle, walk, run, hurt, slide, jump_fall (looping arc)
-    # Play-once-and-hold: dead only
     PLAY_ONCE_ANIMS = {"dead"}
     current_animation = "idle"
+    previous_animation = "idle"
     pet.set_animation(current_animation, restart=True)
 
-    # Emotion overlay state (shows for 2.0s on reward/punish, doesn't change current_animation)
+    # Emotion overlay state (shows once on reward/punish, then returns to previous animation)
     emotion_overlay = "NONE"   # "NONE", "HAPPY", "HURT"
     overlay_timer = 0.0
-    overlay_duration = 2.0
+    overlay_duration = 1.6     # duration for reward/punish reaction
 
-    # Pet position state inside camera box
-    pet_spawned = True
+    # Pet spawn & lifecycle state: Start hidden until palm gesture is shown
+    # States: "HIDDEN", "SPAWNING", "ACTIVE", "PLAYING_DEAD", "DISAPPEARING"
+    cat_status = "HIDDEN"
+    pet_spawned = False
     pet_x = float(cam_x + cam_w // 2)
     pet_y = float(cam_y + int(cam_h * 0.72))
     patrol_direction = 1.0
 
-    # Ground Y: the resting vertical position of the cat (bottom 28% of camera rect)
+    # Ground Y: resting vertical position of the cat (bottom 28% of camera rect)
     ground_y = float(cam_y + int(cam_h * 0.72))
+    target_x = pet_x
+    target_y = ground_y
+    spawn_start_x = pet_x
+    spawn_start_y = ground_y
+    spawn_anim_progress = 0.0
+    spawn_anim_duration = 0.8  # seconds for slide-in
+    dead_hold_timer = 0.0
+    dead_hold_duration = 1.2   # seconds to hold dead pose before fade/disappear
+    cat_alpha = 0.0            # starts at 0 since cat is hidden at start
+
+    # Gesture stability tracking & edge trigger (require gesture release before triggering again)
+    last_raw_gesture = "NONE"
+    gesture_streak = 0
+    detected_gesture = "NONE"
+    active_gesture_handled = False  # ensures thumbs up/down and palm/fist trigger only ONCE per hand gesture show
+    gesture_cooldown = 0.0          # anti-bounce buffer
 
     # Camera capture
     cap = init_camera(config.CAMERA_INDEX, config.CAP_WIDTH, config.CAP_HEIGHT)
@@ -255,37 +385,44 @@ def main():
         use_synthetic = True
 
     model_task_path = Path(__file__).parent.parent / "models" / "hand_landmarker.task"
-    tracker = HandTracker(model_task_path)
+    gesture_task_path = Path(__file__).parent.parent / "models" / "gesture_recognizer.task"
+    tracker = HandTracker(model_task_path, gesture_task_path)
 
     print("=" * 60)
-    print("AURA DIRECT ANIMATION TESTING CONTROLS:")
-    print("  [1] Idle        (Loop forever)")
-    print("  [2] Walk        (Loop forever)")
-    print("  [3] Run         (Loop forever)")
-    print("  [4] Jump+Fall   (Looping arc: up then down)")
-    print("  [5] Hurt        (Loop pained expression forever)")
-    print("  [6] Slide       (Loop sliding motion forever)")
-    print("  [7] Dead/Crouch (Play once and hold playing dead)")
-    print("  [Space]     Reward (+1): Happy overlay for 2 seconds")
-    print("  [Backspace] Punish (-1): Hurt overlay for 2 seconds")
-    print("  [H]         Toggle Right Sidebar")
-    print("  [T]         Toggle Chat Box")
+    print("AURA GESTURE RECOGNITION & PET ANIMATION CONTROLS:")
+    print("  Cat starts HIDDEN. Show ✋ Open Palm to spawn!")
+    print("  ✋ Open Palm:   Spawns cat (slides in dynamically from bottom or side)")
+    print("  ✊ Fist:        Triggers 'play dead' action, then cat disappears")
+    print("  👍 Thumbs Up:   Reward (+1) once -> Plays Happy jump once, returns to action")
+    print("  👎 Thumbs Down: Punish (-1) once -> Plays Hurt once, returns to action")
+    print("  [1-7] Keys:     Direct animation switches (Idle, Walk, Run, etc.)")
+    print("  [Space/Bksp]:   Manual Reward / Punish")
+    print("  [H] Toggle Sidebar | [T] Toggle Chat Box")
     print("=" * 60)
 
     running = True
     while running:
         dt = clock.tick(fps_limit) / 1000.0
 
-        # Decrement emotion overlay timer
+        # Decrement cooldowns & timers
+        if gesture_cooldown > 0.0:
+            gesture_cooldown -= dt
+            if gesture_cooldown < 0.0:
+                gesture_cooldown = 0.0
+
+        # Decrement emotion overlay timer: when expired or animation finishes once, restore state
         if overlay_timer > 0.0:
             overlay_timer -= dt
-            if overlay_timer <= 0.0:
+            # If the one-shot reaction finished (jump or hurt reached end) or timer elapsed, restore
+            if overlay_timer <= 0.0 or pet.is_finished:
                 overlay_timer = 0.0
                 emotion_overlay = "NONE"
-                # Return to current animation
-                pet.set_animation(current_animation, restart=False)
-                pet.set_mood_tint((255, 255, 255))
-                brain_box.log_event("Overlay expired -> returned to " + current_animation)
+                # Return to previous active animation
+                if cat_status in ("ACTIVE", "SPAWNING"):
+                    current_animation = previous_animation if previous_animation else "idle"
+                    pet.set_animation(current_animation, restart=True)
+                    pet.set_mood_tint((255, 255, 255))
+                brain_box.log_event("Action finished -> resumed " + current_animation)
 
         # Handle Pygame Events
         for event in pygame.event.get():
@@ -307,62 +444,89 @@ def main():
                     running = False
                 elif event.key == pygame.K_h:
                     brain_box.toggle_visibility()
-                # Direct Animation Selection (Keys 1-8)
+                # Direct Animation Selection (Keys 1-7)
                 elif event.key == pygame.K_1:
                     current_animation = "idle"
+                    previous_animation = "idle"
                     pet.set_animation(current_animation, restart=True)
                     brain_box.last_input = "Key [1] Idle"
                     brain_box.log_event("Anim: IDLE (loop)")
                 elif event.key == pygame.K_2:
                     current_animation = "walk"
+                    previous_animation = "walk"
                     pet.set_animation(current_animation, restart=True)
                     brain_box.last_input = "Key [2] Walk"
                     brain_box.log_event("Anim: WALK (loop)")
                 elif event.key == pygame.K_3:
                     current_animation = "run"
+                    previous_animation = "run"
                     pet.set_animation(current_animation, restart=True)
                     brain_box.last_input = "Key [3] Run"
                     brain_box.log_event("Anim: RUN (loop)")
                 elif event.key == pygame.K_4:
                     current_animation = "jump_fall"
+                    previous_animation = "jump_fall"
                     pet.set_animation(current_animation, restart=True)
                     brain_box.last_input = "Key [4] Jump+Fall"
                     brain_box.log_event("Anim: JUMP+FALL (looping arc)")
                 elif event.key == pygame.K_5:
                     current_animation = "hurt"
+                    previous_animation = "hurt"
                     pet.set_animation(current_animation, restart=True)
                     brain_box.last_input = "Key [5] Hurt"
                     brain_box.log_event("Anim: HURT (loop)")
                 elif event.key == pygame.K_6:
                     current_animation = "slide"
+                    previous_animation = "slide"
                     pet.set_animation(current_animation, restart=True)
                     brain_box.last_input = "Key [6] Slide"
                     brain_box.log_event("Anim: SLIDE (loop)")
                 elif event.key == pygame.K_7:
                     current_animation = "dead"
+                    previous_animation = "dead"
                     pet.set_animation(current_animation, restart=True)
-                    brain_box.last_input = "Key [7] Dead/Crouch"
+                    brain_box.last_input = "Key [7] Dead"
                     brain_box.log_event("Anim: DEAD (play once & hold)")
 
-
-                # Reward & Punish Controls (Temporary 2.0s overlay, doesn't change current_animation)
+                # Reward & Punish Controls (Temporary one-shot reaction)
                 elif event.key == pygame.K_SPACE:
-                    emotion_overlay = "HAPPY"
-                    overlay_timer = overlay_duration
-                    pet.set_animation("jump", restart=True)
-                    pet.set_mood_tint((255, 235, 120))  # Warm Happy Yellow Tint
-                    brain_box.last_input = "Space (+1)"
-                    brain_box.log_event("Reward (+1): Happy Overlay 2s")
+                    if cat_status == "ACTIVE" and emotion_overlay == "NONE":
+                        previous_animation = current_animation
+                        emotion_overlay = "HAPPY"
+                        overlay_timer = overlay_duration
+                        pet.set_animation("jump", restart=True)
+                        pet.set_mood_tint((255, 235, 120))  # Warm Happy Yellow Tint
+                        brain_box.last_input = "Space (+1)"
+                        brain_box.log_event("Reward (+1): Happy Overlay (once)")
                 elif event.key == pygame.K_BACKSPACE:
-                    emotion_overlay = "HURT"
-                    overlay_timer = overlay_duration
-                    pet.set_animation("hurt", restart=True)
-                    pet.set_mood_tint((255, 120, 120))  # Alert Hurt Red Tint
-                    brain_box.last_input = "Backspace (-1)"
-                    brain_box.log_event("Punish (-1): Hurt Overlay 2s")
+                    if cat_status == "ACTIVE" and emotion_overlay == "NONE":
+                        previous_animation = current_animation
+                        emotion_overlay = "HURT"
+                        overlay_timer = overlay_duration
+                        pet.set_animation("hurt", restart=True)
+                        pet.set_mood_tint((255, 120, 120))  # Alert Hurt Red Tint
+                        brain_box.last_input = "Backspace (-1)"
+                        brain_box.log_event("Punish (-1): Hurt Overlay (once)")
                 elif event.key == pygame.K_s:
-                    pet_spawned = not pet_spawned
-                    brain_box.log_event(f"Pet spawn: {pet_spawned}")
+                    # Toggle spawn manually
+                    if cat_status == "HIDDEN":
+                        # Trigger bottom spawn
+                        cat_status = "SPAWNING"
+                        pet_spawned = True
+                        cat_alpha = 255.0
+                        spawn_anim_progress = 0.0
+                        spawn_start_x = float(cam_x + cam_w // 2)
+                        spawn_start_y = float(cam_y + cam_h + 100)
+                        target_x = spawn_start_x
+                        target_y = ground_y
+                        pet_x, pet_y = spawn_start_x, spawn_start_y
+                        current_animation = "jump"
+                        pet.set_animation("jump", restart=True)
+                        brain_box.log_event("Cat Spawned from Bottom (Key S)")
+                    else:
+                        cat_status = "HIDDEN"
+                        pet_spawned = False
+                        brain_box.log_event("Cat Despawned (Key S)")
 
         if not running:
             break
@@ -382,73 +546,207 @@ def main():
         # Mirror camera feed (flip horizontally)
         frame = cv2.flip(frame, 1)
 
-        # 2. Downscaled MediaPipe tracking
+        # 2. Downscaled MediaPipe tracking & gesture recognition
         proc_w = config.PROCESS_WIDTH
         proc_h = config.PROCESS_HEIGHT
         small_frame = cv2.resize(frame, (proc_w, proc_h))
         rgb_small = cv2.cvtColor(small_frame, cv2.COLOR_BGR2RGB)
-        lm = tracker.process(rgb_small)
+        lm, raw_gesture, g_score = tracker.process(rgb_small)
 
         if lm and config.SHOW_LANDMARKS:
             tracker.draw_landmarks(frame, lm)
 
-        # 3. Sprite Movement & Animation Update
-        # If active animation is walk, run, or slide, allow natural horizontal movement
-        dx = 0.0
-        active_anim = pet.current_animation
-        if current_animation in ("walk", "run", "slide") and emotion_overlay == "NONE":
-            speed = 120.0 if current_animation == "run" else (90.0 if current_animation == "slide" else 65.0)
-            dx = patrol_direction * speed * dt
-            pet_x += dx
+        # Gesture temporal debouncing / streak detection
+        if raw_gesture == last_raw_gesture:
+            gesture_streak += 1
+        else:
+            last_raw_gesture = raw_gesture
+            gesture_streak = 1
 
-        # Clamp pet position to camera rect bounds with 90px margin
-        min_x = cam_x + 90.0
-        max_x = cam_x + cam_w - 90.0
-        if pet_x <= min_x:
-            pet_x = min_x
-            patrol_direction = 1.0
-        elif pet_x >= max_x:
-            pet_x = max_x
-            patrol_direction = -1.0
+        # Confirm gesture if held for 2+ consecutive frames
+        if gesture_streak >= 2:
+            detected_gesture = raw_gesture
+
+        # LATCH CONTROL: When the hand is no longer presenting a trigger gesture (i.e. NONE for 3+ frames),
+        # unlock the latch so a subsequent fresh gesture can trigger again.
+        if raw_gesture == "NONE" and gesture_streak >= 3:
+            active_gesture_handled = False
+
+        # ----------------------------------------------------
+        # GESTURE ACTIONS & STATE MACHINE
+        # Edge-triggered: Executes STRICTLY ONCE per hand gesture presentation
+        # Holding the gesture will NEVER repeat the action until you lower/remove hand!
+        # 1. OPEN_PALM: Cat spawns from bottom or side
+        # 2. FIST: Plays dead action and then disappears
+        # 3. THUMBS_UP: Reward (+1) ONCE -> Single jump hop, then returns to previous animation
+        # 4. THUMBS_DOWN: Punish (-1) ONCE -> Single hurt reaction, then returns to previous animation
+        # ----------------------------------------------------
+        if detected_gesture == "OPEN_PALM" and not active_gesture_handled:
+            if cat_status in ("HIDDEN", "DISAPPEARING", "PLAYING_DEAD"):
+                cat_status = "SPAWNING"
+                pet_spawned = True
+                cat_alpha = 255.0
+                spawn_anim_progress = 0.0
+                active_gesture_handled = True
+                # Choose random spawn entry: 0=bottom, 1=left side, 2=right side
+                import random
+                spawn_type = random.choice(["bottom", "left", "right"])
+                if spawn_type == "bottom":
+                    spawn_start_x = float(cam_x + cam_w // 2)
+                    spawn_start_y = float(cam_y + cam_h + 90)
+                    target_x = spawn_start_x
+                    target_y = ground_y
+                    current_animation = "jump"
+                elif spawn_type == "left":
+                    spawn_start_x = float(cam_x - 90)
+                    spawn_start_y = ground_y
+                    target_x = float(cam_x + 130)
+                    target_y = ground_y
+                    patrol_direction = 1.0
+                    current_animation = "run"
+                else:  # right
+                    spawn_start_x = float(cam_x + cam_w + 90)
+                    spawn_start_y = ground_y
+                    target_x = float(cam_x + cam_w - 130)
+                    target_y = ground_y
+                    patrol_direction = -1.0
+                    current_animation = "run"
+
+                pet_x, pet_y = spawn_start_x, spawn_start_y
+                pet.set_animation(current_animation, restart=True)
+                pet.set_mood_tint((255, 255, 255))
+                brain_box.last_input = "Palm: Spawn Cat"
+                brain_box.log_event(f"Palm: Spawn ({spawn_type})")
+
+        elif detected_gesture == "FIST" and not active_gesture_handled:
+            if cat_status in ("ACTIVE", "SPAWNING"):
+                cat_status = "PLAYING_DEAD"
+                active_gesture_handled = True
+                dead_hold_timer = 0.0
+                current_animation = "dead"
+                pet.set_animation("dead", restart=True)
+                pet.set_mood_tint((255, 200, 200))
+                brain_box.last_input = "Fist: Play Dead"
+                brain_box.log_event("Fist: Play dead action")
+
+        elif detected_gesture == "THUMBS_UP" and not active_gesture_handled:
+            if cat_status == "ACTIVE" and emotion_overlay == "NONE":
+                active_gesture_handled = True
+                previous_animation = current_animation
+                emotion_overlay = "HAPPY"
+                overlay_timer = overlay_duration
+                pet.set_animation("jump", restart=True)
+                pet.set_mood_tint((255, 235, 120))  # Happy Warm Yellow
+                brain_box.last_input = "Thumb Up (Reward +1)"
+                brain_box.log_event("Reward (+1): Happy jump once")
+
+        elif detected_gesture == "THUMBS_DOWN" and not active_gesture_handled:
+            if cat_status == "ACTIVE" and emotion_overlay == "NONE":
+                active_gesture_handled = True
+                previous_animation = current_animation
+                emotion_overlay = "HURT"
+                overlay_timer = overlay_duration
+                pet.set_animation("hurt", restart=True)
+                pet.set_mood_tint((255, 120, 120))  # Hurt Alert Red
+                brain_box.last_input = "Thumb Down (Punish -1)"
+                brain_box.log_event("Punish (-1): Hurt once")
+
+        # ----------------------------------------------------
+        # 3. Sprite Movement, Lifecycle & Physics
+        # ----------------------------------------------------
+        dx = 0.0
+        render_y = ground_y
+
+        if cat_status == "SPAWNING":
+            # Smoothly interpolate position towards target_x, target_y
+            spawn_anim_progress += dt / spawn_anim_duration
+            if spawn_anim_progress >= 1.0:
+                spawn_anim_progress = 1.0
+                pet_x = target_x
+                pet_y = target_y
+                cat_status = "ACTIVE"
+                current_animation = "idle"
+                previous_animation = "idle"
+                pet.set_animation("idle", restart=True)
+                brain_box.log_event("Cat is now ACTIVE")
+            else:
+                # Smooth sinusoidal easing
+                factor = np.sin(spawn_anim_progress * (np.pi / 2.0))
+                pet_x = spawn_start_x + (target_x - spawn_start_x) * factor
+                pet_y = spawn_start_y + (target_y - spawn_start_y) * factor
+            render_y = pet_y
+
+        elif cat_status == "ACTIVE":
+            # Natural horizontal patrolling only when active without emotion overlay
+            if current_animation in ("walk", "run", "slide") and emotion_overlay == "NONE":
+                speed = 120.0 if current_animation == "run" else (90.0 if current_animation == "slide" else 65.0)
+                dx = patrol_direction * speed * dt
+                pet_x += dx
+
+            # Bounds clamping
+            min_x = cam_x + 90.0
+            max_x = cam_x + cam_w - 90.0
+            if pet_x <= min_x:
+                pet_x = min_x
+                patrol_direction = 1.0
+            elif pet_x >= max_x:
+                pet_x = max_x
+                patrol_direction = -1.0
+
+            # Jump arc physics: for looping jump_fall or single-play happy jump
+            if pet.current_animation == "jump_fall":
+                jump_len = len(pet.animations.get("jump", []))
+                fall_len = len(pet.animations.get("fall", []))
+                idx = pet.current_frame_idx
+                apex_height = 95.0
+                if idx < jump_len:
+                    prog = idx / max(1, jump_len)
+                    up_fac = np.sin(prog * (np.pi / 2.0))
+                    render_y = ground_y - (apex_height * up_fac)
+                else:
+                    fall_idx = idx - jump_len
+                    fall_prog = fall_idx / max(1, fall_len)
+                    down_fac = np.cos(fall_prog * (np.pi / 2.0))
+                    render_y = ground_y - (apex_height * down_fac)
+            elif emotion_overlay == "HAPPY" and pet.current_animation == "jump":
+                # Single hop physics arc
+                jump_frames = pet.animations.get("jump", [])
+                total_jf = max(1, len(jump_frames))
+                progress = pet.current_frame_idx / total_jf
+                hop_height = 80.0
+                render_y = ground_y - (hop_height * np.sin(progress * np.pi))
+
+        elif cat_status == "PLAYING_DEAD":
+            # Hold dead frame after animation finishes, then transition to DISAPPEARING
+            if pet.is_finished:
+                dead_hold_timer += dt
+                if dead_hold_timer >= dead_hold_duration:
+                    cat_status = "DISAPPEARING"
+                    brain_box.log_event("Cat Disappearing...")
+
+        elif cat_status == "DISAPPEARING":
+            # Fade out alpha and sink slightly
+            cat_alpha -= 280.0 * dt
+            pet_y += 35.0 * dt
+            render_y = pet_y
+            if cat_alpha <= 0.0:
+                cat_alpha = 0.0
+                cat_status = "HIDDEN"
+                pet_spawned = False
+                brain_box.log_event("Cat Disappeared")
 
         # Update Pet Animator frames
         pet.facing_right = (patrol_direction > 0)
         pet.update(dt=dt, dx=dx)
 
         # Animation state flags
-        # jump_fall is NOT in PLAY_ONCE_ANIMS — it loops continuously
-        is_looping = current_animation not in PLAY_ONCE_ANIMS
-        is_holding = (current_animation in PLAY_ONCE_ANIMS and pet.is_finished)
+        is_looping = current_animation not in PLAY_ONCE_ANIMS and cat_status == "ACTIVE"
+        is_holding = (current_animation in PLAY_ONCE_ANIMS and pet.is_finished) or cat_status == "PLAYING_DEAD"
 
         # Frame counter info
         curr_frames = pet.animations.get(pet.current_animation, [])
         total_frames = max(1, len(curr_frames))
         curr_idx = min(total_frames, pet.current_frame_idx + 1)
-
-        # Realistic Jump + Fall vertical physics arc:
-        # In jump_fall: jump is first half (frames 0 to jump_len-1), fall is second half (frames jump_len to total-1)
-        # Cat goes smoothly UP during jump, reaches apex right where jump ends, and comes smoothly DOWN during fall.
-        render_y = ground_y
-        if pet.current_animation == "jump_fall":
-            jump_len = len(pet.animations.get("jump", []))
-            fall_len = len(pet.animations.get("fall", []))
-            total_jf = jump_len + fall_len
-            idx = pet.current_frame_idx
-            apex_height = 95.0  # max height jump in pixels
-
-            if idx < jump_len:
-                # Ascent phase (0.0 to 1.0)
-                progress = idx / max(1, jump_len)
-                # Sine easing for realistic upward momentum deceleration near apex
-                up_factor = np.sin(progress * (np.pi / 2.0))
-                render_y = ground_y - (apex_height * up_factor)
-            else:
-                # Descent phase: starts from where jump left (apex) and comes down
-                fall_idx = idx - jump_len
-                fall_progress = fall_idx / max(1, fall_len)
-                # Cosine easing starting from apex (1.0 down to 0.0)
-                down_factor = np.cos(fall_progress * (np.pi / 2.0))
-                render_y = ground_y - (apex_height * down_factor)
 
         # ========================================================
         # 4. RENDERING ORDER (Cinematic Letterbox Architecture)
@@ -456,22 +754,29 @@ def main():
         # A. Screen black base
         screen.fill((0, 0, 0))
 
-        # B. Scale & Draw camera feed into center box
-        frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        cam_surface_raw = pygame.surfarray.make_surface(np.rot90(frame_rgb))
-        cam_surface_raw = pygame.transform.flip(cam_surface_raw, True, False)
-        cam_surface_scaled = pygame.transform.smoothscale(cam_surface_raw, (cam_w, cam_h))
+        # B. Scale & Draw camera feed into center box (fast zero-copy RGB buffer conversion)
+        resized_cam = cv2.resize(frame, (cam_w, cam_h), interpolation=cv2.INTER_LINEAR)
+        cv2.cvtColor(resized_cam, cv2.COLOR_BGR2RGB, dst=resized_cam)
+        cam_surface_scaled = pygame.image.frombuffer(resized_cam.data, (cam_w, cam_h), "RGB")
         screen.blit(cam_surface_scaled, (cam_x, cam_y))
 
-        # C. Draw pets strictly clipped to camera rect
+        # C. Draw pet strictly clipped to camera rect
         screen.set_clip(camera_rect)
-        if pet_spawned:
-            pet.draw(
-                surface=screen,
-                x=pet_x,
-                y=render_y,
-                scale_factor=1.0,
-            )
+        if pet_spawned and cat_alpha > 5:
+            if cat_alpha < 250:
+                # Custom faded frame
+                base_frame = pet.get_current_frame()
+                faded_frame = base_frame.copy()
+                faded_frame.set_alpha(int(cat_alpha))
+                w, h = pet.target_size
+                screen.blit(faded_frame, (int(pet_x - w / 2), int(render_y - h / 2)))
+            else:
+                pet.draw(
+                    surface=screen,
+                    x=pet_x,
+                    y=render_y,
+                    scale_factor=1.0,
+                )
         screen.set_clip(None)
 
         # D. HUD Information Overlay
@@ -479,13 +784,18 @@ def main():
         fps_surf = hud_font.render(f"FPS: {fps:4.1f}", True, (34, 197, 94))
         screen.blit(fps_surf, (cam_x + 12, cam_y + 12))
 
-        status_surf = hud_font.render(f"Animation: {pet.current_animation.upper()} | Frame: {curr_idx}/{total_frames}", True, (226, 232, 240))
-        screen.blit(status_surf, (cam_x + 12, cam_y + 28))
+        # Gesture indicator on camera view
+        g_color = (125, 211, 252) if detected_gesture != "NONE" else (148, 163, 184)
+        gest_hud = hud_font.render(f"Gesture: {detected_gesture}", True, g_color)
+        screen.blit(gest_hud, (cam_x + 12, cam_y + 28))
+
+        status_surf = hud_font.render(f"Cat: {cat_status} | Anim: {pet.current_animation.upper()} ({curr_idx}/{total_frames})", True, (226, 232, 240))
+        screen.blit(status_surf, (cam_x + 12, cam_y + 44))
 
         if emotion_overlay != "NONE":
             overlay_color = (250, 204, 21) if emotion_overlay == "HAPPY" else (239, 68, 68)
             o_surf = hud_font.render(f"Overlay: {emotion_overlay} ({overlay_timer:3.1f}s)", True, overlay_color)
-            screen.blit(o_surf, (cam_x + 12, cam_y + 44))
+            screen.blit(o_surf, (cam_x + 12, cam_y + 60))
 
         # E. Draw Bottom Black Panel (60px) with Key Buttons
         draw_bottom_bar(
@@ -501,7 +811,7 @@ def main():
         # Left Sidebar: Chat Box
         chat_box.update_and_draw(surface=screen)
 
-        # Right Sidebar: Brain Box (Raw Animation State)
+        # Right Sidebar: Brain Box (Raw Animation State + Gesture & Cat Status)
         brain_box.update_and_draw(
             surface=screen,
             current_animation=current_animation,
@@ -511,16 +821,29 @@ def main():
             overlay_timer=overlay_timer,
             is_looping=is_looping,
             is_holding=is_holding,
+            detected_gesture=detected_gesture,
+            cat_status=cat_status,
         )
 
         pygame.display.flip()
 
     # Cleanup
-    tracker.close()
+    try:
+        tracker.close()
+    except Exception:
+        pass
     if cap is not None:
-        cap.release()
-    pygame.quit()
+        try:
+            cap.release()
+        except Exception:
+            pass
+    try:
+        pygame.quit()
+    except Exception:
+        pass
     print("AURA shutdown completed gracefully.")
+    # Exit process cleanly to prevent any lingering C++ background workers from hanging
+    os._exit(0)
 
 
 if __name__ == "__main__":
