@@ -2,7 +2,13 @@
 camera_index: 0        # 0 = default webcam, try 1 if that fails
 width: 1280
 height: 720
-process_width: 640     # perception runs at this width, then we scale back up
+sidebar_width: 250
+fps_limit: 30
+camera_box: [280, 100, 720, 540]
+cap_width: 640
+cap_height: 480
+process_width: 480     # perception runs at this width (or 480x360) for performance
+process_height: 360
 smoothing: 0.35        # pet position glide: higher = snappier, lower = floatier
 show_landmarks: true
 pet_scale: 0.22        # pet size relative to frame height

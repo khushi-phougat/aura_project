@@ -47,8 +47,10 @@ class PetAnimator:
         "dead": 6.0,
     }
 
-    # One-shot animations (play once and hold last frame or reset to idle)
-    ONE_SHOT_ANIMS = {"jump", "hurt", "dead"}
+    # One-shot animations (play once and hold last frame)
+    # Loop animations: idle, walk, run, hurt, slide, jump_fall (combined arc loop)
+    # Play-once-and-hold: jump, fall, dead (standalone)
+    ONE_SHOT_ANIMS = {"jump", "fall", "dead"}
 
     # Emotion to animation mapping
     EMOTION_MAP: Dict[str, str] = {
@@ -69,7 +71,7 @@ class PetAnimator:
     def __init__(
         self,
         assets_dir: Optional[Union[str, Path]] = None,
-        target_size: Tuple[int, int] = (100, 100),
+        target_size: Tuple[int, int] = (180, 180),
     ):
         if not pygame.get_init():
             pygame.init()
@@ -208,6 +210,12 @@ class PetAnimator:
             if frames:
                 self.animations[prefix] = frames
                 self.flipped_animations[prefix] = flipped_frames
+
+        # Create combined "jump_fall" loop animation if jump and fall exist
+        if "jump" in self.animations and "fall" in self.animations:
+            self.animations["jump_fall"] = self.animations["jump"] + self.animations["fall"]
+            self.flipped_animations["jump_fall"] = self.flipped_animations["jump"] + self.flipped_animations["fall"]
+            self.DEFAULT_FPS["jump_fall"] = 9.0
 
         if not self.animations:
             print("[PetAnimator] No sequences found, creating fallback frames.")
@@ -356,6 +364,7 @@ class PetAnimator:
         surface: pygame.Surface,
         x: Optional[float] = None,
         y: Optional[float] = None,
+        scale_factor: float = 1.0,
         **kwargs,
     ) -> pygame.Rect:
         """
@@ -370,6 +379,11 @@ class PetAnimator:
 
         frame = self.get_current_frame()
         w, h = self.target_size
+        if abs(scale_factor - 1.0) > 0.05:
+            new_w = max(10, int(w * scale_factor))
+            new_h = max(10, int(h * scale_factor))
+            frame = pygame.transform.smoothscale(frame, (new_w, new_h))
+            w, h = new_w, new_h
 
         # Render centered at pos_x, pos_y
         render_x = int(pos_x - w / 2)
