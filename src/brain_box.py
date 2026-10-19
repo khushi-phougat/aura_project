@@ -1,25 +1,22 @@
 """
-Brain Box - Real-time Direct Animation & Emotion Overlay Sidebar for AURA.
+Brain Box - Real-time Autonomous Decision & Contextual Bandit Sidebar for AURA.
 Specifications:
-- Right sidebar (250px wide), black background
-- Raw Animation State Display:
-    * Current Animation: WALK (looping)
-    * Frame: 3/6
-    * Emotion Overlay: NONE / HAPPY / HURT (from reward/punish)
-    * Last Input: Space (+1) / Backspace (-1) / Key [1-8]
-- History Log with timestamps
-- Monospace font Consolas 13pt
-- Updated at 5Hz (every 6 frames at 30fps) to save CPU
+- Right sidebar (250px wide), dark sleek background
+- Live Facial Expression: HAPPY, SAD, SURPRISED, FEARFUL, NEUTRAL
+- Autonomous Bandit Decision: Context -> Action with Q-value & Exploit/Explore tag
+- Learned Context Q-Table / Action Preferences preview
+- Frame counter & Emotion reaction overlay
+- Event History Log with timestamps
 """
 import time
 from collections import deque
-from typing import Optional, Dict, List, Any
+from typing import Dict, List, Optional
 import pygame
 
 
 class BrainBox:
     """
-    Direct Animation State Sidebar for AURA.
+    Autonomous State & Contextual Bandit Sidebar for AURA.
     Width: 250px, Full height. Black background.
     """
     WIDTH = 250
@@ -40,9 +37,9 @@ class BrainBox:
 
         # Typography
         pygame.font.init()
-        self.font = pygame.font.SysFont("consolas", 13)
-        self.font_bold = pygame.font.SysFont("consolas", 13, bold=True)
-        self.font_title = pygame.font.SysFont("consolas", 14, bold=True)
+        self.font = pygame.font.SysFont("consolas", 12)
+        self.font_bold = pygame.font.SysFont("consolas", 12, bold=True)
+        self.font_title = pygame.font.SysFont("consolas", 13, bold=True)
         self.font_small = pygame.font.SysFont("consolas", 11)
 
         # Event History Queue (last 5 events formatted as "[MM:SS] Event description")
@@ -65,8 +62,9 @@ class BrainBox:
         self.GREEN_TEXT = (34, 197, 94)
         self.YELLOW_TEXT = (250, 204, 21)
         self.RED_TEXT = (239, 68, 68)
+        self.CYAN_TEXT = (56, 189, 248)
 
-        self.log_event("Animation Controller Initialized")
+        self.log_event("Autonomous Pet Brain Initialized")
 
     def log_event(self, description: str):
         """Append a timestamped event formatted as [MM:SS] Event description."""
@@ -92,9 +90,12 @@ class BrainBox:
         is_looping: bool = True,
         is_holding: bool = False,
         detected_gesture: str = "NONE",
-        cat_status: str = "ALIVE",
+        cat_status: str = "ACTIVE",
+        observed_emotion: str = "neutral",
+        emotion_confidence: float = 0.0,
+        bandit_info: Optional[Dict[str, any]] = None,
     ):
-        """Draws the Animation State Sidebar."""
+        """Draws the Autonomous Brain Sidebar."""
         surf = self.surface
         surf.fill((0, 0, 0, 0))
 
@@ -104,136 +105,143 @@ class BrainBox:
         # Left boundary line
         pygame.draw.line(surf, self.BORDER_COLOR[:3], (0, 0), (0, self.screen_height), 2)
 
-        x_pad = 14
-        y = 14
+        x_pad = 12
+        y = 12
 
         # Header Title
-        title_surf = self.font_title.render("┌─ ANIMATION STATE ──────────┐", True, self.HEADER_COLOR)
-        surf.blit(title_surf, (x_pad - 6, y))
-        y += 26
+        title_surf = self.font_title.render("┌─ AUTONOMOUS BRAIN ────────┐", True, self.HEADER_COLOR)
+        surf.blit(title_surf, (x_pad - 4, y))
+        y += 22
 
         # ==========================================
-        # SECTION 1: RAW ANIMATION STATE
+        # SECTION 1: PERCEPTION (FACIAL EXPRESSION)
         # ==========================================
-        sec1 = self.font_bold.render("ACTIVE SPRITE", True, self.SECTION_HEADER)
+        sec1 = self.font_bold.render("USER FACIAL EMOTION", True, self.SECTION_HEADER)
         surf.blit(sec1, (x_pad, y))
-        y += 20
-
-        # Current Animation: WALK (looping) / JUMP (hold)
-        mode_str = "(looping)" if is_looping else ("(held)" if is_holding else "(play once)")
-        anim_title = f"{current_animation.upper()} {mode_str}"
-        anim_color = self.GREEN_TEXT if is_looping else self.YELLOW_TEXT
-        
-        lbl_anim = self.font.render("Current Animation:", True, self.MUTED_TEXT)
-        surf.blit(lbl_anim, (x_pad, y))
         y += 18
 
-        val_anim = self.font_bold.render(anim_title, True, anim_color)
-        surf.blit(val_anim, (x_pad + 4, y))
-        y += 22
-
-        # Cat Status & Spawn State
-        lbl_status = self.font.render("Cat Status:", True, self.MUTED_TEXT)
-        surf.blit(lbl_status, (x_pad, y))
-        y += 18
-
-        status_color = self.GREEN_TEXT if cat_status.upper() in ("ACTIVE", "ALIVE", "SPAWNED", "HAPPY") else (self.RED_TEXT if "DEAD" in cat_status.upper() or "DESPAWN" in cat_status.upper() or "HIDDEN" in cat_status.upper() else self.YELLOW_TEXT)
-        val_status = self.font_bold.render(cat_status, True, status_color)
-        surf.blit(val_status, (x_pad + 4, y))
-        y += 22
-
-        # Detected Hand Gesture
-        lbl_gest = self.font.render("Detected Gesture:", True, self.MUTED_TEXT)
-        surf.blit(lbl_gest, (x_pad, y))
-        y += 18
-
-        gest_color = self.HEADER_COLOR if detected_gesture != "NONE" else self.MUTED_TEXT
-        val_gest = self.font_bold.render(detected_gesture, True, gest_color)
-        surf.blit(val_gest, (x_pad + 4, y))
-        y += 22
-
-        # Frame: 3/6
-        frame_str = f"Frame: {frame_idx}/{total_frames}"
-        frame_surf = self.font.render(frame_str, True, self.TEXT_COLOR)
-        surf.blit(frame_surf, (x_pad, y))
-        y += 20
-
-        # Emotion Overlay: NONE / HAPPY / HURT (from reward/punish)
-        lbl_emot = self.font.render("Emotion Overlay:", True, self.MUTED_TEXT)
-        surf.blit(lbl_emot, (x_pad, y))
-        y += 18
-
-        if emotion_overlay != "NONE" and overlay_timer > 0.0:
-            emot_color = self.GREEN_TEXT if emotion_overlay == "HAPPY" else self.RED_TEXT
-            overlay_str = f"{emotion_overlay} ({overlay_timer:3.1f}s)"
-        else:
-            emot_color = self.MUTED_TEXT
-            overlay_str = "NONE"
-
-        val_emot = self.font_bold.render(overlay_str, True, emot_color)
+        emot_colors = {
+            "happy": self.GREEN_TEXT,
+            "sad": self.CYAN_TEXT,
+            "surprised": self.YELLOW_TEXT,
+            "fearful": self.RED_TEXT,
+            "neutral": self.TEXT_COLOR,
+        }
+        e_color = emot_colors.get(observed_emotion.lower(), self.TEXT_COLOR)
+        conf_pct = int(emotion_confidence * 100)
+        emot_text = f"{observed_emotion.upper()} ({conf_pct}%)"
+        val_emot = self.font_bold.render(emot_text, True, e_color)
         surf.blit(val_emot, (x_pad + 4, y))
         y += 22
 
-        # Last Input: Space (+1) / Backspace (-1)
-        lbl_input = self.font.render("Last Input:", True, self.MUTED_TEXT)
-        surf.blit(lbl_input, (x_pad, y))
+        # Hand Gesture & Cat Status
+        lbl_status = self.font.render(f"Cat Status: {cat_status}", True, self.MUTED_TEXT)
+        surf.blit(lbl_status, (x_pad, y))
+        y += 16
+        lbl_gest = self.font.render(f"Hand Gesture: {detected_gesture}", True, self.HEADER_COLOR if detected_gesture != "NONE" else self.MUTED_TEXT)
+        surf.blit(lbl_gest, (x_pad, y))
+        y += 22
+
+        pygame.draw.line(surf, (51, 65, 85), (x_pad, y), (self.WIDTH - x_pad, y), 1)
+        y += 8
+
+        # ==========================================
+        # SECTION 2: CONTEXTUAL BANDIT DECISION
+        # ==========================================
+        sec2 = self.font_bold.render("CONTEXTUAL BANDIT", True, self.SECTION_HEADER)
+        surf.blit(sec2, (x_pad, y))
         y += 18
 
-        val_input = self.font.render(self.last_input, True, self.TEXT_COLOR)
-        surf.blit(val_input, (x_pad + 4, y))
-        y += 26
+        if bandit_info:
+            action = bandit_info.get("action", current_animation).upper()
+            is_exploring = bandit_info.get("is_exploring", False)
+            q_val = bandit_info.get("q_val", 0.0)
+            tag = "EXPLORE" if is_exploring else "EXPLOIT"
+            tag_color = self.YELLOW_TEXT if is_exploring else self.GREEN_TEXT
 
-        # Alert banners if applicable
-        if self.semantic_poisoning_alert:
-            alert_box = pygame.Rect(x_pad, y, self.WIDTH - 2 * x_pad, 22)
-            pygame.draw.rect(surf, (220, 38, 38, 230), alert_box, border_radius=3)
-            alert_txt = self.font_bold.render("! PERCEPTION ATTACK !", True, (255, 255, 255))
-            surf.blit(alert_txt, (x_pad + 6, y + 4))
-            y += 28
-        elif self.conflict_flag:
-            conf_box = pygame.Rect(x_pad, y, self.WIDTH - 2 * x_pad, 22)
-            pygame.draw.rect(surf, (180, 83, 9, 230), conf_box, border_radius=3)
-            conf_txt = self.font_bold.render("! MODALITY CONFLICT !", True, (254, 243, 199))
-            surf.blit(conf_txt, (x_pad + 6, y + 4))
-            y += 28
+            surf.blit(self.font.render(f"Decided: {action}", True, self.TEXT_COLOR), (x_pad, y))
+            surf.blit(self.font_bold.render(f"[{tag}]", True, tag_color), (x_pad + 155, y))
+            y += 16
+
+            surf.blit(self.font.render(f"Q({observed_emotion}, {action.lower()}): {q_val:+.2f}", True, self.MUTED_TEXT), (x_pad, y))
+            y += 18
+
+            # Best learned action for current observed emotion
+            best_act = bandit_info.get("best_action", "idle").upper()
+            best_q = bandit_info.get("best_q", 0.0)
+            surf.blit(self.font_small.render(f"Best: {best_act} (Q={best_q:+.2f})", True, self.CYAN_TEXT), (x_pad, y))
+            y += 18
+
+            total_dec = bandit_info.get("total_decisions", 0)
+            total_rew = bandit_info.get("total_rewards", 0)
+            surf.blit(self.font_small.render(f"Decisions: {total_dec} | Feedback: {total_rew}", True, self.MUTED_TEXT), (x_pad, y))
+            y += 20
         else:
-            pygame.draw.line(surf, (51, 65, 85), (x_pad, y), (self.WIDTH - x_pad, y), 1)
-            y += 12
+            surf.blit(self.font.render(f"Active Action: {current_animation.upper()}", True, self.TEXT_COLOR), (x_pad, y))
+            y += 20
+
+        # Emotion reaction overlay (thumbs up/down reaction)
+        if emotion_overlay != "NONE" and overlay_timer > 0.0:
+            emot_color = self.GREEN_TEXT if emotion_overlay == "HAPPY" else self.RED_TEXT
+            overlay_str = f"Reaction: {emotion_overlay} ({overlay_timer:3.1f}s)"
+            surf.blit(self.font_bold.render(overlay_str, True, emot_color), (x_pad, y))
+            y += 18
+
+        pygame.draw.line(surf, (51, 65, 85), (x_pad, y), (self.WIDTH - x_pad, y), 1)
+        y += 8
 
         # ==========================================
-        # SECTION 2: HISTORY LOG (Last 5 events)
+        # SECTION 3: TOP LEARNED PREFERENCES
         # ==========================================
-        sec2 = self.font_bold.render("HISTORY", True, self.SECTION_HEADER)
-        surf.blit(sec2, (x_pad, y))
-        y += 20
+        sec3 = self.font_bold.render("LEARNED PREFERENCES", True, self.SECTION_HEADER)
+        surf.blit(sec3, (x_pad, y))
+        y += 18
+
+        if bandit_info and "all_best" in bandit_info:
+            # Displays highest rated action per emotion
+            for ctx_name, (top_a, top_q) in bandit_info["all_best"].items():
+                ctx_label = ctx_name.capitalize()[:7]
+                q_col = self.GREEN_TEXT if top_q > 0.25 else (self.RED_TEXT if top_q < -0.1 else self.TEXT_COLOR)
+                line = f"{ctx_label:7s} -> {top_a[:5]:5s} ({top_q:+.2f})"
+                surf.blit(self.font_small.render(line, True, q_col), (x_pad, y))
+                y += 15
+            y += 4
+
+        # ==========================================
+        # SECTION 4: HISTORY LOG (Last 5 events)
+        # ==========================================
+        pygame.draw.line(surf, (51, 65, 85), (x_pad, y), (self.WIDTH - x_pad, y), 1)
+        y += 8
+        sec4 = self.font_bold.render("HISTORY", True, self.SECTION_HEADER)
+        surf.blit(sec4, (x_pad, y))
+        y += 18
 
         events = list(self.event_queue)
         if not events:
-            none_s = self.font.render("(no events yet)", True, self.MUTED_TEXT)
-            surf.blit(none_s, (x_pad, y))
+            surf.blit(self.font.render("(no events yet)", True, self.MUTED_TEXT), (x_pad, y))
+            y += 16
         else:
             for ev in events:
-                ev_render = self.font_small.render(ev[:31], True, self.TEXT_COLOR)
-                surf.blit(ev_render, (x_pad, y))
-                y += 15
+                surf.blit(self.font_small.render(ev[:31], True, self.TEXT_COLOR), (x_pad, y))
+                y += 14
 
         # Footer guide & closing frame
-        y_footer = self.screen_height - 90
+        y_footer = self.screen_height - 95
         pygame.draw.line(surf, (51, 65, 85), (x_pad, y_footer), (self.WIDTH - x_pad, y_footer), 1)
         y_footer += 8
 
-        lbl_f1 = self.font_small.render("Palm: Spawn cat (bottom/side)", True, self.MUTED_TEXT)
-        lbl_f2 = self.font_small.render("Fist: Play dead & disappear", True, self.MUTED_TEXT)
-        lbl_f3 = self.font_small.render("Thumbs Up: Reward (+1)", True, self.MUTED_TEXT)
-        lbl_f4 = self.font_small.render("Thumbs Down: Punish (-1)", True, self.MUTED_TEXT)
+        lbl_f1 = self.font_small.render("✋ Palm: Summon / Spawn", True, self.MUTED_TEXT)
+        lbl_f2 = self.font_small.render("✊ Fist: Dismiss (Play dead)", True, self.MUTED_TEXT)
+        lbl_f3 = self.font_small.render("👍 Thumbs Up: Reward (+1)", True, self.GREEN_TEXT)
+        lbl_f4 = self.font_small.render("👎 Thumbs Down: Punish (-1)", True, self.RED_TEXT)
 
         surf.blit(lbl_f1, (x_pad, y_footer))
         surf.blit(lbl_f2, (x_pad, y_footer + 14))
         surf.blit(lbl_f3, (x_pad, y_footer + 28))
         surf.blit(lbl_f4, (x_pad, y_footer + 42))
 
-        close_surf = self.font_title.render("└────────────────────────────┘", True, self.HEADER_COLOR)
-        surf.blit(close_surf, (x_pad - 6, self.screen_height - 24))
+        close_surf = self.font_title.render("└───────────────────────────┘", True, self.HEADER_COLOR)
+        surf.blit(close_surf, (x_pad - 4, self.screen_height - 22))
 
     def update_and_draw(
         self,
@@ -247,6 +255,9 @@ class BrainBox:
         is_holding: bool = False,
         detected_gesture: str = "NONE",
         cat_status: str = "ALIVE",
+        observed_emotion: str = "neutral",
+        emotion_confidence: float = 0.0,
+        bandit_info: Optional[Dict[str, any]] = None,
         force_draw: bool = False
     ):
         """Updates Brain Box cache at 5Hz or when dirty and blits to target surface."""
@@ -267,6 +278,9 @@ class BrainBox:
                 is_holding=is_holding,
                 detected_gesture=detected_gesture,
                 cat_status=cat_status,
+                observed_emotion=observed_emotion,
+                emotion_confidence=emotion_confidence,
+                bandit_info=bandit_info,
             )
 
         surface.blit(self.surface, (self.x, self.y))

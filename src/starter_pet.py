@@ -1,29 +1,29 @@
 """
-AURA - Direct Animation Testing & Control System.
+AURA - Autonomous Companion Pet System.
 
 Features:
-1. DIRECT ANIMATION CONTROLS (Keys 1-8):
-   - [1] Idle: Loop idle animation forever
-   - [2] Walk: Loop walk animation forever
-   - [3] Run: Loop run animation forever
-   - [4] Jump: Play jump animation ONCE, then hold last frame
-   - [5] Fall: Play fall animation ONCE, then hold last frame
-   - [6] Hurt: Loop hurt animation forever
-   - [7] Slide: Loop slide animation forever
-   - [8] Dead: Play dead animation ONCE, then hold last frame
+1. AUTONOMOUS BEHAVIOR VIA CONTEXTUAL BANDIT:
+   - Continuously monitors user's facial expression using MediaPipe FaceLandmarker with Blendshapes.
+   - Decides autonomously which action to take (idle, walk, run, jump_fall, slide) based on facial emotion context.
+   - Epsilon-greedy exploration allows discovering new preferred reactions.
+   - Learns from user feedback:
+       * 👍 Thumbs Up (+1): Reinforces the cat's recent action in the current emotional context.
+       * 👎 Thumbs Down (-1): Penalizes the cat's action in that emotional context.
+   - Persists learned policy in data/bandit_policy.json.
 
-2. REWARD / PUNISH OVERLAY:
-   - [Space]: Reward (+1) -> Show HAPPY overlay for 2 seconds, then return to current animation
-   - [Backspace]: Punish (-1) -> Show HURT overlay for 2 seconds, then return to current animation
+2. GESTURE-ONLY CONTROLS:
+   - ✋ Open Palm: Summon / Spawn cat into the scene.
+   - ✊ Closed Fist: Dismiss cat (plays dead, then disappears).
+   - 👍 Thumbs Up: Reward (+1) & Happy bounce reaction.
+   - 👎 Thumbs Down: Punish (-1) & Hurt reaction.
+   - Keyboard manual action buttons (1-7) REMOVED.
+   - Keyboard space/backspace kept as backup reward/punish controllers.
 
-3. NO BANDIT ACTIONS:
-   - Completely removes approach/perch/follow/hide from the controls.
-
-4. UI LAYOUT:
-   - Bottom Bar (60px): Shows 8 animation keys + reward/punish keys
-   - Right Sidebar (250px): Brain Box displaying Current Animation, Frame, Emotion Overlay, and Last Input
-   - Left Sidebar (250px): Multimodal Chat Box
-   - Center Viewport: Camera feed with clipped pet animations
+3. UI LAYOUT:
+   - Bottom Bar (60px): Autonomous status & feedback instructions (No manual action keys).
+   - Right Sidebar (250px): Brain Box displaying facial expression, bandit choice, and learned Q-values.
+   - Left Sidebar (250px): Multimodal Chat Box.
+   - Center Viewport: Camera feed with face bounding bracket, emotion tag, and pet sprite.
 """
 import os
 import sys
@@ -40,6 +40,8 @@ import pygame
 import config
 from brain_box import BrainBox
 from chat_box import ChatBox
+from contextual_bandit import ContextualBandit
+from face_expression import FaceExpressionRecognizer
 from pet_animator import PetAnimator
 
 # ---------- MediaPipe hand tracker wrapper ----------
@@ -225,7 +227,6 @@ class HandTracker:
             except Exception:
                 pass
 
-        # Run close in a daemon thread so an offline/blocked Google telemetry uploader never hangs exit
         t = threading.Thread(target=_do_close, daemon=True)
         t.start()
         t.join(timeout=0.3)
@@ -233,7 +234,6 @@ class HandTracker:
 
 def init_camera(preferred_idx=0, width=640, height=480):
     """Attempt to open camera capped at 640x480 max for performance, prioritizing MSMF on Windows."""
-    # On Windows, cv2.CAP_MSMF achieves smooth 30 FPS webcam capture, whereas CAP_DSHOW defaults to 14 FPS.
     backends = [cv2.CAP_MSMF, cv2.CAP_ANY, cv2.CAP_DSHOW] if sys.platform == "win32" else [cv2.CAP_ANY]
     indices_to_try = [preferred_idx] + [i for i in range(4) if i != preferred_idx]
 
@@ -259,10 +259,19 @@ def init_camera(preferred_idx=0, width=640, height=480):
     return None
 
 
-def draw_bottom_bar(screen: pygame.Surface, font: pygame.font.Font, active_anim: str, emotion_overlay: str, width: int, height: int):
+def draw_autonomous_bottom_bar(
+    screen: pygame.Surface,
+    font: pygame.font.Font,
+    active_anim: str,
+    emotion_overlay: str,
+    observed_emotion: str,
+    width: int,
+    height: int,
+):
     """
-    Renders the 60px bottom black control panel showing:
-    [1] Idle  [2] Walk  [3] Run  [4] Jump  [5] Fall  [6] Hurt  [7] Slide  [8] Dead/Crouch  |  [Space] Reward  [Backspace] Punish
+    Renders the 60px bottom black control panel.
+    MANUAL ACTION BUTTONS (1-7) ARE FULLY REMOVED.
+    Displays Autonomous status, observed expression, and reward/summoning controls.
     """
     bar_h = 60
     bar_y = height - bar_h
@@ -272,42 +281,27 @@ def draw_bottom_bar(screen: pygame.Surface, font: pygame.font.Font, active_anim:
     pygame.draw.rect(screen, (8, 10, 15), bar_rect)
     pygame.draw.line(screen, (45, 55, 72), (0, bar_y), (width, bar_y), 2)
 
-    # Key buttons definitions: (key_num, label, anim_key)
-    buttons = [
-        ("1", "Idle", "idle"),
-        ("2", "Walk", "walk"),
-        ("3", "Run", "run"),
-        ("4", "Jump+Fall", "jump_fall"),
-        ("5", "Hurt", "hurt"),
-        ("6", "Slide", "slide"),
-        ("7", "Dead/Crouch", "dead"),
-    ]
+    # Autonomous Mode Indicator
+    auto_tag = font.render("● AUTONOMOUS MODE ACTIVE", True, (34, 197, 94))
+    desc_tag = font.render(f"Observing Face: {observed_emotion.upper()}  |  Active Behavior: {active_anim.upper()}", True, (203, 213, 225))
+    screen.blit(auto_tag, (270, bar_y + 12))
+    screen.blit(desc_tag, (270, bar_y + 32))
 
-    # Draw key indicators
-    start_x = 260
-    spacing = 80
-    btn_y = bar_y + 12
+    # Vertical Separator
+    sep_x = 650
+    pygame.draw.line(screen, (51, 65, 85), (sep_x, bar_y + 8), (sep_x, bar_y + bar_h - 8), 1)
 
-    for key_num, label, anim_key in buttons:
-        is_active = (active_anim == anim_key and emotion_overlay == "NONE")
-        txt_col = (34, 197, 94) if is_active else (203, 213, 225)
-        k_surf = font.render(f"[{key_num}] {label}", True, txt_col)
-        screen.blit(k_surf, (start_x, btn_y))
-        start_x += spacing + (22 if key_num == "8" else 0)
-
-    # Separator
-    sep_x = start_x + 10
-    pygame.draw.line(screen, (51, 65, 85), (sep_x, bar_y + 10), (sep_x, bar_y + bar_h - 10), 1)
-
-    # Reward & Punish buttons
+    # Gestures / Feedback Info
+    g1 = font.render("✋ Palm: Summon | ✊ Fist: Dismiss", True, (148, 163, 184))
     rew_col = (34, 197, 94) if emotion_overlay == "HAPPY" else (147, 197, 253)
     pun_col = (239, 68, 68) if emotion_overlay == "HURT" else (248, 113, 113)
 
-    rew_surf = font.render("[Space] Reward (+1)", True, rew_col)
-    pun_surf = font.render("[Backspace] Punish (-1)", True, pun_col)
+    g2 = font.render("👍 Thumbs Up [Space]: Reward (+1)", True, rew_col)
+    g3 = font.render("👎 Thumbs Down [Bksp]: Punish (-1)", True, pun_col)
 
-    screen.blit(rew_surf, (sep_x + 18, btn_y))
-    screen.blit(pun_surf, (sep_x + 18, btn_y + 20))
+    screen.blit(g1, (sep_x + 18, bar_y + 10))
+    screen.blit(g2, (sep_x + 18, bar_y + 26))
+    screen.blit(g3, (sep_x + 18, bar_y + 42))
 
 
 def main():
@@ -319,7 +313,7 @@ def main():
     fps_limit = config.FPS_LIMIT
 
     screen = pygame.display.set_mode((screen_w, screen_h))
-    pygame.display.set_caption("AURA - Direct Animation Testing & Control System")
+    pygame.display.set_caption("AURA - Autonomous Companion Pet (Contextual Bandit & Face Perception)")
     clock = pygame.time.Clock()
 
     # Layout Rectangles
@@ -328,7 +322,7 @@ def main():
 
     # Sidebars:
     # Left Sidebar (250px): Chat Box
-    # Right Sidebar (250px): Brain Box (Raw Animation State)
+    # Right Sidebar (250px): Autonomous Brain Box
     chat_box = ChatBox(screen_height=screen_h, screen_width=screen_w, x_offset=0)
     brain_box = BrainBox(screen_height=screen_h, screen_width=screen_w, x_offset=screen_w - 250)
 
@@ -339,19 +333,32 @@ def main():
     # Pet Animator instance (180px smoothscale)
     pet = PetAnimator(target_size=(180, 180))
 
-    # Direct Animation State Management
-    PLAY_ONCE_ANIMS = {"dead"}
+    # Initialize Autonomous Contextual Bandit
+    bandit = ContextualBandit(
+        actions=["idle", "walk", "run", "jump_fall", "slide"],
+        contexts=["happy", "sad", "surprised", "fearful", "neutral"],
+        epsilon=0.15,
+    )
+
+    # Initialize Face Expression Recognizer with MediaPipe blendshapes
+    face_recognizer = FaceExpressionRecognizer()
+
+    # Autonomous decision intervals
+    DECISION_INTERVAL = 3.2  # Cat re-evaluates facial expression and chooses next action every 3.2s
+    decision_timer = 1.0     # first decision fires shortly after spawn
+    observed_emotion = "neutral"
+    emotion_confidence = 0.0
+
     current_animation = "idle"
     previous_animation = "idle"
     pet.set_animation(current_animation, restart=True)
 
-    # Emotion overlay state (shows once on reward/punish, then returns to previous animation)
+    # Emotion overlay state (shows once on reward/punish, then returns to current animation)
     emotion_overlay = "NONE"   # "NONE", "HAPPY", "HURT"
     overlay_timer = 0.0
     overlay_duration = 1.6     # duration for reward/punish reaction
 
     # Pet spawn & lifecycle state: Start hidden until palm gesture is shown
-    # States: "HIDDEN", "SPAWNING", "ACTIVE", "PLAYING_DEAD", "DISAPPEARING"
     cat_status = "HIDDEN"
     pet_spawned = False
     pet_x = float(cam_x + cam_w // 2)
@@ -370,12 +377,12 @@ def main():
     dead_hold_duration = 1.2   # seconds to hold dead pose before fade/disappear
     cat_alpha = 0.0            # starts at 0 since cat is hidden at start
 
-    # Gesture stability tracking & edge trigger (require gesture release before triggering again)
+    # Gesture stability tracking & edge trigger
     last_raw_gesture = "NONE"
     gesture_streak = 0
     detected_gesture = "NONE"
-    active_gesture_handled = False  # ensures thumbs up/down and palm/fist trigger only ONCE per hand gesture show
-    gesture_cooldown = 0.0          # anti-bounce buffer
+    active_gesture_handled = False
+    gesture_cooldown = 0.0
 
     # Camera capture
     cap = init_camera(config.CAMERA_INDEX, config.CAP_WIDTH, config.CAP_HEIGHT)
@@ -388,17 +395,19 @@ def main():
     gesture_task_path = Path(__file__).parent.parent / "models" / "gesture_recognizer.task"
     tracker = HandTracker(model_task_path, gesture_task_path)
 
-    print("=" * 60)
-    print("AURA GESTURE RECOGNITION & PET ANIMATION CONTROLS:")
-    print("  Cat starts HIDDEN. Show ✋ Open Palm to spawn!")
-    print("  ✋ Open Palm:   Spawns cat (slides in dynamically from bottom or side)")
-    print("  ✊ Fist:        Triggers 'play dead' action, then cat disappears")
-    print("  👍 Thumbs Up:   Reward (+1) once -> Plays Happy jump once, returns to action")
-    print("  👎 Thumbs Down: Punish (-1) once -> Plays Hurt once, returns to action")
-    print("  [1-7] Keys:     Direct animation switches (Idle, Walk, Run, etc.)")
-    print("  [Space/Bksp]:   Manual Reward / Punish")
+    # Face landmark cache for rendering
+    face_landmarks = None
+
+    print("=" * 65)
+    print("AURA AUTONOMOUS PET RUNTIME INITIALIZED:")
+    print("  The cat observes your face and decides actions autonomously.")
+    print("  ✋ Open Palm:   Summon cat into scene")
+    print("  ✊ Fist:        Dismiss cat (cat plays dead then disappears)")
+    print("  👍 Thumbs Up:   Reward cat (+1) for current action in this emotion")
+    print("  👎 Thumbs Down: Punish cat (-1) for current action in this emotion")
+    print("  [Space/Bksp]:   Manual keyboard reward/punish backup")
     print("  [H] Toggle Sidebar | [T] Toggle Chat Box")
-    print("=" * 60)
+    print("=" * 65)
 
     running = True
     while running:
@@ -413,16 +422,15 @@ def main():
         # Decrement emotion overlay timer: when expired or animation finishes once, restore state
         if overlay_timer > 0.0:
             overlay_timer -= dt
-            # If the one-shot reaction finished (jump or hurt reached end) or timer elapsed, restore
             if overlay_timer <= 0.0 or pet.is_finished:
                 overlay_timer = 0.0
                 emotion_overlay = "NONE"
-                # Return to previous active animation
+                # Return to previous active autonomous animation
                 if cat_status in ("ACTIVE", "SPAWNING"):
                     current_animation = previous_animation if previous_animation else "idle"
                     pet.set_animation(current_animation, restart=True)
                     pet.set_mood_tint((255, 255, 255))
-                brain_box.log_event("Action finished -> resumed " + current_animation)
+                brain_box.log_event("Feedback complete -> resumed " + current_animation)
 
         # Handle Pygame Events
         for event in pygame.event.get():
@@ -433,7 +441,7 @@ def main():
                 if chat_box.active or (event.key == pygame.K_t and not chat_box.active):
                     if chat_box.handle_keydown(
                         event=event,
-                        visual_emotion="happy" if emotion_overlay == "HAPPY" else ("sad" if emotion_overlay == "HURT" else "neutral"),
+                        visual_emotion=observed_emotion,
                         brain_box=brain_box,
                         primary_pet=None
                     ):
@@ -444,73 +452,33 @@ def main():
                     running = False
                 elif event.key == pygame.K_h:
                     brain_box.toggle_visibility()
-                # Direct Animation Selection (Keys 1-7)
-                elif event.key == pygame.K_1:
-                    current_animation = "idle"
-                    previous_animation = "idle"
-                    pet.set_animation(current_animation, restart=True)
-                    brain_box.last_input = "Key [1] Idle"
-                    brain_box.log_event("Anim: IDLE (loop)")
-                elif event.key == pygame.K_2:
-                    current_animation = "walk"
-                    previous_animation = "walk"
-                    pet.set_animation(current_animation, restart=True)
-                    brain_box.last_input = "Key [2] Walk"
-                    brain_box.log_event("Anim: WALK (loop)")
-                elif event.key == pygame.K_3:
-                    current_animation = "run"
-                    previous_animation = "run"
-                    pet.set_animation(current_animation, restart=True)
-                    brain_box.last_input = "Key [3] Run"
-                    brain_box.log_event("Anim: RUN (loop)")
-                elif event.key == pygame.K_4:
-                    current_animation = "jump_fall"
-                    previous_animation = "jump_fall"
-                    pet.set_animation(current_animation, restart=True)
-                    brain_box.last_input = "Key [4] Jump+Fall"
-                    brain_box.log_event("Anim: JUMP+FALL (looping arc)")
-                elif event.key == pygame.K_5:
-                    current_animation = "hurt"
-                    previous_animation = "hurt"
-                    pet.set_animation(current_animation, restart=True)
-                    brain_box.last_input = "Key [5] Hurt"
-                    brain_box.log_event("Anim: HURT (loop)")
-                elif event.key == pygame.K_6:
-                    current_animation = "slide"
-                    previous_animation = "slide"
-                    pet.set_animation(current_animation, restart=True)
-                    brain_box.last_input = "Key [6] Slide"
-                    brain_box.log_event("Anim: SLIDE (loop)")
-                elif event.key == pygame.K_7:
-                    current_animation = "dead"
-                    previous_animation = "dead"
-                    pet.set_animation(current_animation, restart=True)
-                    brain_box.last_input = "Key [7] Dead"
-                    brain_box.log_event("Anim: DEAD (play once & hold)")
 
-                # Reward & Punish Controls (Temporary one-shot reaction)
+                # Reward & Punish Controls (Keyboard backup for thumbs up / thumbs down)
                 elif event.key == pygame.K_SPACE:
                     if cat_status == "ACTIVE" and emotion_overlay == "NONE":
+                        # Reward current action for currently observed emotion
+                        bandit.update_reward(1.0, context=observed_emotion, action=current_animation)
                         previous_animation = current_animation
                         emotion_overlay = "HAPPY"
                         overlay_timer = overlay_duration
                         pet.set_animation("jump", restart=True)
-                        pet.set_mood_tint((255, 235, 120))  # Warm Happy Yellow Tint
-                        brain_box.last_input = "Space (+1)"
-                        brain_box.log_event("Reward (+1): Happy Overlay (once)")
+                        pet.set_mood_tint((255, 235, 120))
+                        brain_box.last_input = "Space: Reward (+1)"
+                        brain_box.log_event(f"Reward (+1) for {current_animation} on {observed_emotion}")
                 elif event.key == pygame.K_BACKSPACE:
                     if cat_status == "ACTIVE" and emotion_overlay == "NONE":
+                        # Punish current action for currently observed emotion
+                        bandit.update_reward(-1.0, context=observed_emotion, action=current_animation)
                         previous_animation = current_animation
                         emotion_overlay = "HURT"
                         overlay_timer = overlay_duration
                         pet.set_animation("hurt", restart=True)
-                        pet.set_mood_tint((255, 120, 120))  # Alert Hurt Red Tint
-                        brain_box.last_input = "Backspace (-1)"
-                        brain_box.log_event("Punish (-1): Hurt Overlay (once)")
+                        pet.set_mood_tint((255, 120, 120))
+                        brain_box.last_input = "Bksp: Punish (-1)"
+                        brain_box.log_event(f"Punish (-1) for {current_animation} on {observed_emotion}")
                 elif event.key == pygame.K_s:
                     # Toggle spawn manually
                     if cat_status == "HIDDEN":
-                        # Trigger bottom spawn
                         cat_status = "SPAWNING"
                         pet_spawned = True
                         cat_alpha = 255.0
@@ -522,7 +490,7 @@ def main():
                         pet_x, pet_y = spawn_start_x, spawn_start_y
                         current_animation = "jump"
                         pet.set_animation("jump", restart=True)
-                        brain_box.log_event("Cat Spawned from Bottom (Key S)")
+                        brain_box.log_event("Cat Spawned (Key S)")
                     else:
                         cat_status = "HIDDEN"
                         pet_spawned = False
@@ -546,40 +514,47 @@ def main():
         # Mirror camera feed (flip horizontally)
         frame = cv2.flip(frame, 1)
 
-        # 2. Downscaled MediaPipe tracking & gesture recognition
+        # 2. Downscaled MediaPipe tracking & perception
         proc_w = config.PROCESS_WIDTH
         proc_h = config.PROCESS_HEIGHT
         small_frame = cv2.resize(frame, (proc_w, proc_h))
         rgb_small = cv2.cvtColor(small_frame, cv2.COLOR_BGR2RGB)
-        lm, raw_gesture, g_score = tracker.process(rgb_small)
 
+        # A. Hand Gesture Tracking (for summon / dismiss / reward / punish)
+        lm, raw_gesture, g_score = tracker.process(rgb_small)
         if lm and config.SHOW_LANDMARKS:
             tracker.draw_landmarks(frame, lm)
 
-        # Gesture temporal debouncing / streak detection
+        # B. Facial Expression Recognition with MediaPipe FaceLandmarker
+        f_emotion, f_conf, blendshapes, face_lms = face_recognizer.process(rgb_small)
+        observed_emotion = f_emotion
+        emotion_confidence = f_conf
+        face_landmarks = face_lms
+
+        # Draw visual facial perception box on camera feed
+        if face_landmarks:
+            face_recognizer.draw_face_box_and_emotion(frame, face_landmarks, observed_emotion, emotion_confidence)
+
+        # Gesture temporal debouncing
         if raw_gesture == last_raw_gesture:
             gesture_streak += 1
         else:
             last_raw_gesture = raw_gesture
             gesture_streak = 1
 
-        # Confirm gesture if held for 2+ consecutive frames
         if gesture_streak >= 2:
             detected_gesture = raw_gesture
 
-        # LATCH CONTROL: When the hand is no longer presenting a trigger gesture (i.e. NONE for 3+ frames),
-        # unlock the latch so a subsequent fresh gesture can trigger again.
+        # Latch release when hand is neutral/none
         if raw_gesture == "NONE" and gesture_streak >= 3:
             active_gesture_handled = False
 
         # ----------------------------------------------------
         # GESTURE ACTIONS & STATE MACHINE
-        # Edge-triggered: Executes STRICTLY ONCE per hand gesture presentation
-        # Holding the gesture will NEVER repeat the action until you lower/remove hand!
-        # 1. OPEN_PALM: Cat spawns from bottom or side
-        # 2. FIST: Plays dead action and then disappears
-        # 3. THUMBS_UP: Reward (+1) ONCE -> Single jump hop, then returns to previous animation
-        # 4. THUMBS_DOWN: Punish (-1) ONCE -> Single hurt reaction, then returns to previous animation
+        # 1. OPEN_PALM: Summon / Spawn cat
+        # 2. FIST: Dismiss cat (play dead & disappear)
+        # 3. THUMBS_UP: Reward (+1) -> updates contextual bandit & plays happy reaction
+        # 4. THUMBS_DOWN: Punish (-1) -> updates contextual bandit & plays hurt reaction
         # ----------------------------------------------------
         if detected_gesture == "OPEN_PALM" and not active_gesture_handled:
             if cat_status in ("HIDDEN", "DISAPPEARING", "PLAYING_DEAD"):
@@ -588,7 +563,6 @@ def main():
                 cat_alpha = 255.0
                 spawn_anim_progress = 0.0
                 active_gesture_handled = True
-                # Choose random spawn entry: 0=bottom, 1=left side, 2=right side
                 import random
                 spawn_type = random.choice(["bottom", "left", "right"])
                 if spawn_type == "bottom":
@@ -615,8 +589,8 @@ def main():
                 pet_x, pet_y = spawn_start_x, spawn_start_y
                 pet.set_animation(current_animation, restart=True)
                 pet.set_mood_tint((255, 255, 255))
-                brain_box.last_input = "Palm: Spawn Cat"
-                brain_box.log_event(f"Palm: Spawn ({spawn_type})")
+                brain_box.last_input = "Palm: Summon Cat"
+                brain_box.log_event(f"Palm: Summon ({spawn_type})")
 
         elif detected_gesture == "FIST" and not active_gesture_handled:
             if cat_status in ("ACTIVE", "SPAWNING"):
@@ -626,51 +600,73 @@ def main():
                 current_animation = "dead"
                 pet.set_animation("dead", restart=True)
                 pet.set_mood_tint((255, 200, 200))
-                brain_box.last_input = "Fist: Play Dead"
-                brain_box.log_event("Fist: Play dead action")
+                brain_box.last_input = "Fist: Dismiss Cat"
+                brain_box.log_event("Fist: Dismiss cat (Play Dead)")
 
         elif detected_gesture == "THUMBS_UP" and not active_gesture_handled:
             if cat_status == "ACTIVE" and emotion_overlay == "NONE":
                 active_gesture_handled = True
+                # Reinforce contextual bandit with +1 reward
+                bandit.update_reward(1.0, context=observed_emotion, action=current_animation)
                 previous_animation = current_animation
                 emotion_overlay = "HAPPY"
                 overlay_timer = overlay_duration
                 pet.set_animation("jump", restart=True)
-                pet.set_mood_tint((255, 235, 120))  # Happy Warm Yellow
+                pet.set_mood_tint((255, 235, 120))
                 brain_box.last_input = "Thumb Up (Reward +1)"
-                brain_box.log_event("Reward (+1): Happy jump once")
+                brain_box.log_event(f"Reward (+1): {current_animation} on {observed_emotion}")
 
         elif detected_gesture == "THUMBS_DOWN" and not active_gesture_handled:
             if cat_status == "ACTIVE" and emotion_overlay == "NONE":
                 active_gesture_handled = True
+                # Penalize contextual bandit with -1 reward
+                bandit.update_reward(-1.0, context=observed_emotion, action=current_animation)
                 previous_animation = current_animation
                 emotion_overlay = "HURT"
                 overlay_timer = overlay_duration
                 pet.set_animation("hurt", restart=True)
-                pet.set_mood_tint((255, 120, 120))  # Hurt Alert Red
+                pet.set_mood_tint((255, 120, 120))
                 brain_box.last_input = "Thumb Down (Punish -1)"
-                brain_box.log_event("Punish (-1): Hurt once")
+                brain_box.log_event(f"Punish (-1): {current_animation} on {observed_emotion}")
 
         # ----------------------------------------------------
-        # 3. Sprite Movement, Lifecycle & Physics
+        # AUTONOMOUS BANDIT DECISION CYCLE
+        # When cat is ACTIVE and not showing temporary reward reaction,
+        # it evaluates the observed facial expression periodically and picks action.
+        # ----------------------------------------------------
+        if cat_status == "ACTIVE" and emotion_overlay == "NONE":
+            decision_timer -= dt
+            if decision_timer <= 0.0:
+                decision_timer = DECISION_INTERVAL
+                # Choose autonomous action conditioned on user's face expression
+                chosen_action, is_exploring = bandit.select_action(context=observed_emotion)
+                if chosen_action != current_animation:
+                    current_animation = chosen_action
+                    previous_animation = chosen_action
+                    pet.set_animation(current_animation, restart=True)
+                    tag = "Explore" if is_exploring else "Exploit"
+                    brain_box.log_event(f"Decided: {current_animation.upper()} ({tag})")
+
+        # ----------------------------------------------------
+        # Sprite Movement, Lifecycle & Physics
         # ----------------------------------------------------
         dx = 0.0
         render_y = ground_y
 
         if cat_status == "SPAWNING":
-            # Smoothly interpolate position towards target_x, target_y
             spawn_anim_progress += dt / spawn_anim_duration
             if spawn_anim_progress >= 1.0:
                 spawn_anim_progress = 1.0
                 pet_x = target_x
                 pet_y = target_y
                 cat_status = "ACTIVE"
-                current_animation = "idle"
-                previous_animation = "idle"
-                pet.set_animation("idle", restart=True)
-                brain_box.log_event("Cat is now ACTIVE")
+                # Select initial action for active cat
+                chosen_action, is_exploring = bandit.select_action(context=observed_emotion)
+                current_animation = chosen_action
+                previous_animation = chosen_action
+                pet.set_animation(current_animation, restart=True)
+                brain_box.log_event("Cat is now ACTIVE & Autonomous")
             else:
-                # Smooth sinusoidal easing
                 factor = np.sin(spawn_anim_progress * (np.pi / 2.0))
                 pet_x = spawn_start_x + (target_x - spawn_start_x) * factor
                 pet_y = spawn_start_y + (target_y - spawn_start_y) * factor
@@ -709,7 +705,6 @@ def main():
                     down_fac = np.cos(fall_prog * (np.pi / 2.0))
                     render_y = ground_y - (apex_height * down_fac)
             elif emotion_overlay == "HAPPY" and pet.current_animation == "jump":
-                # Single hop physics arc
                 jump_frames = pet.animations.get("jump", [])
                 total_jf = max(1, len(jump_frames))
                 progress = pet.current_frame_idx / total_jf
@@ -717,7 +712,6 @@ def main():
                 render_y = ground_y - (hop_height * np.sin(progress * np.pi))
 
         elif cat_status == "PLAYING_DEAD":
-            # Hold dead frame after animation finishes, then transition to DISAPPEARING
             if pet.is_finished:
                 dead_hold_timer += dt
                 if dead_hold_timer >= dead_hold_duration:
@@ -725,7 +719,6 @@ def main():
                     brain_box.log_event("Cat Disappearing...")
 
         elif cat_status == "DISAPPEARING":
-            # Fade out alpha and sink slightly
             cat_alpha -= 280.0 * dt
             pet_y += 35.0 * dt
             render_y = pet_y
@@ -740,6 +733,7 @@ def main():
         pet.update(dt=dt, dx=dx)
 
         # Animation state flags
+        PLAY_ONCE_ANIMS = {"dead"}
         is_looping = current_animation not in PLAY_ONCE_ANIMS and cat_status == "ACTIVE"
         is_holding = (current_animation in PLAY_ONCE_ANIMS and pet.is_finished) or cat_status == "PLAYING_DEAD"
 
@@ -748,23 +742,41 @@ def main():
         total_frames = max(1, len(curr_frames))
         curr_idx = min(total_frames, pet.current_frame_idx + 1)
 
+        # Prepare Contextual Bandit telemetry for Brain Box
+        best_act_for_current, best_q_for_current = bandit.get_best_action_for_context(observed_emotion)
+        cur_q = bandit.q_values.get(observed_emotion, {}).get(current_animation, 0.0)
+
+        all_best = {}
+        for ctx_name in bandit.contexts:
+            b_act, b_q = bandit.get_best_action_for_context(ctx_name)
+            all_best[ctx_name] = (b_act, b_q)
+
+        bandit_telemetry = {
+            "action": current_animation,
+            "is_exploring": bandit.last_exploration,
+            "q_val": cur_q,
+            "best_action": best_act_for_current,
+            "best_q": best_q_for_current,
+            "total_decisions": bandit.total_decisions,
+            "total_rewards": bandit.total_rewards,
+            "all_best": all_best,
+        }
+
         # ========================================================
-        # 4. RENDERING ORDER (Cinematic Letterbox Architecture)
+        # RENDERING ORDER
         # ========================================================
-        # A. Screen black base
         screen.fill((0, 0, 0))
 
-        # B. Scale & Draw camera feed into center box (fast zero-copy RGB buffer conversion)
+        # Scale & Draw camera feed into center box
         resized_cam = cv2.resize(frame, (cam_w, cam_h), interpolation=cv2.INTER_LINEAR)
         cv2.cvtColor(resized_cam, cv2.COLOR_BGR2RGB, dst=resized_cam)
         cam_surface_scaled = pygame.image.frombuffer(resized_cam.data, (cam_w, cam_h), "RGB")
         screen.blit(cam_surface_scaled, (cam_x, cam_y))
 
-        # C. Draw pet strictly clipped to camera rect
+        # Draw pet strictly clipped to camera rect
         screen.set_clip(camera_rect)
         if pet_spawned and cat_alpha > 5:
             if cat_alpha < 250:
-                # Custom faded frame
                 base_frame = pet.get_current_frame()
                 faded_frame = base_frame.copy()
                 faded_frame.set_alpha(int(cat_alpha))
@@ -779,39 +791,44 @@ def main():
                 )
         screen.set_clip(None)
 
-        # D. HUD Information Overlay
+        # HUD Information Overlay on Camera
         fps = clock.get_fps()
         fps_surf = hud_font.render(f"FPS: {fps:4.1f}", True, (34, 197, 94))
         screen.blit(fps_surf, (cam_x + 12, cam_y + 12))
 
-        # Gesture indicator on camera view
+        # Face emotion HUD
+        e_hud_col = (34, 197, 94) if observed_emotion == "happy" else ((239, 68, 68) if observed_emotion in ("sad", "fearful") else (148, 163, 184))
+        face_hud = hud_font.render(f"Face: {observed_emotion.upper()} ({int(emotion_confidence*100)}%)", True, e_hud_col)
+        screen.blit(face_hud, (cam_x + 12, cam_y + 28))
+
         g_color = (125, 211, 252) if detected_gesture != "NONE" else (148, 163, 184)
         gest_hud = hud_font.render(f"Gesture: {detected_gesture}", True, g_color)
-        screen.blit(gest_hud, (cam_x + 12, cam_y + 28))
+        screen.blit(gest_hud, (cam_x + 12, cam_y + 44))
 
-        status_surf = hud_font.render(f"Cat: {cat_status} | Anim: {pet.current_animation.upper()} ({curr_idx}/{total_frames})", True, (226, 232, 240))
-        screen.blit(status_surf, (cam_x + 12, cam_y + 44))
+        status_surf = hud_font.render(f"Cat: {cat_status} | Action: {current_animation.upper()}", True, (226, 232, 240))
+        screen.blit(status_surf, (cam_x + 12, cam_y + 60))
 
         if emotion_overlay != "NONE":
             overlay_color = (250, 204, 21) if emotion_overlay == "HAPPY" else (239, 68, 68)
-            o_surf = hud_font.render(f"Overlay: {emotion_overlay} ({overlay_timer:3.1f}s)", True, overlay_color)
-            screen.blit(o_surf, (cam_x + 12, cam_y + 60))
+            o_surf = hud_font.render(f"Reaction: {emotion_overlay} ({overlay_timer:3.1f}s)", True, overlay_color)
+            screen.blit(o_surf, (cam_x + 12, cam_y + 76))
 
-        # E. Draw Bottom Black Panel (60px) with Key Buttons
-        draw_bottom_bar(
+        # Draw Bottom Black Panel (60px) - Manual buttons removed
+        draw_autonomous_bottom_bar(
             screen=screen,
             font=bottom_font,
             active_anim=current_animation,
             emotion_overlay=emotion_overlay,
+            observed_emotion=observed_emotion,
             width=screen_w,
             height=screen_h
         )
 
-        # F. Draw UI Sidebars
-        # Left Sidebar: Chat Box
+        # Draw UI Sidebars
+        # Left: Chat Box
         chat_box.update_and_draw(surface=screen)
 
-        # Right Sidebar: Brain Box (Raw Animation State + Gesture & Cat Status)
+        # Right: Autonomous Brain Box
         brain_box.update_and_draw(
             surface=screen,
             current_animation=current_animation,
@@ -823,6 +840,9 @@ def main():
             is_holding=is_holding,
             detected_gesture=detected_gesture,
             cat_status=cat_status,
+            observed_emotion=observed_emotion,
+            emotion_confidence=emotion_confidence,
+            bandit_info=bandit_telemetry,
         )
 
         pygame.display.flip()
@@ -830,6 +850,10 @@ def main():
     # Cleanup
     try:
         tracker.close()
+    except Exception:
+        pass
+    try:
+        face_recognizer.close()
     except Exception:
         pass
     if cap is not None:
@@ -842,7 +866,6 @@ def main():
     except Exception:
         pass
     print("AURA shutdown completed gracefully.")
-    # Exit process cleanly to prevent any lingering C++ background workers from hanging
     os._exit(0)
 
 

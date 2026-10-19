@@ -1,0 +1,78 @@
+{
+  "q_values": {
+    "happy": {
+      "idle": 0.2,
+      "walk": 0.2,
+      "run": 1.0,
+      "jump_fall": 0.2,
+      "slide": 0.2
+    },
+    "sad": {
+      "idle": 0.2,
+      "walk": 0.2,
+      "run": 0.2,
+      "jump_fall": 0.2,
+      "slide": 0.2
+    },
+    "surprised": {
+      "idle": 0.2,
+      "walk": 0.2,
+      "run": 0.2,
+      "jump_fall": 0.2,
+      "slide": 0.2
+    },
+    "fearful": {
+      "idle": 1.0,
+      "walk": 0.2,
+      "run": 0.2,
+      "jump_fall": 0.2,
+      "slide": 0.2
+    },
+    "neutral": {
+      "idle": 0.2,
+      "walk": -1.0,
+      "run": 0.2,
+      "jump_fall": -0.3333333333333333,
+      "slide": 0.2
+    }
+  },
+  "action_counts": {
+    "happy": {
+      "idle": 0,
+      "walk": 0,
+      "run": 2,
+      "jump_fall": 0,
+      "slide": 0
+    },
+    "sad": {
+      "idle": 0,
+      "walk": 0,
+      "run": 0,
+      "jump_fall": 0,
+      "slide": 0
+    },
+    "surprised": {
+      "idle": 0,
+      "walk": 0,
+      "run": 0,
+      "jump_fall": 0,
+      "slide": 0
+    },
+    "fearful": {
+      "idle": 1,
+      "walk": 0,
+      "run": 0,
+      "jump_fall": 0,
+      "slide": 0
+    },
+    "neutral": {
+      "idle": 0,
+      "walk": 1,
+      "run": 5,
+      "jump_fall": 3,
+      "slide": 0
+    }
+  },
+  "total_decisions": 27,
+  "total_rewards": 11
+}
