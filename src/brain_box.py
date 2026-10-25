@@ -52,6 +52,9 @@ class BrainBox:
         self.conflict_flag: bool = False
         self.semantic_poisoning_alert: bool = False
 
+        # Defense Button Hitbox (stored for mouse click hit testing)
+        self.defense_btn_rect: Optional[pygame.Rect] = None
+
         # Palette
         self.BG_COLOR = (0, 0, 0, 240)
         self.BORDER_COLOR = (45, 55, 72, 230)
@@ -65,6 +68,21 @@ class BrainBox:
         self.CYAN_TEXT = (56, 189, 248)
 
         self.log_event("Autonomous Pet Brain Initialized")
+
+    def handle_click(self, pos: Tuple[int, int]) -> Optional[str]:
+        """
+        Handle mouse click on Brain Box.
+        Returns 'TOGGLE_DEFENSE' if the defense button was clicked.
+        """
+        if not self.visible:
+            return None
+        # Convert screen pos to local brain box surface pos
+        local_x = pos[0] - self.x
+        local_y = pos[1] - self.y
+        if self.defense_btn_rect and self.defense_btn_rect.collidepoint(local_x, local_y):
+            self.needs_redraw = True
+            return "TOGGLE_DEFENSE"
+        return None
 
     def log_event(self, description: str):
         """Append a timestamped event formatted as [MM:SS] Event description."""
@@ -94,6 +112,8 @@ class BrainBox:
         observed_emotion: str = "neutral",
         emotion_confidence: float = 0.0,
         bandit_info: Optional[Dict[str, any]] = None,
+        fgsm_active: bool = False,
+        defense_stats: Optional[Dict[str, any]] = None,
     ):
         """Draws the Autonomous Brain Sidebar."""
         surf = self.surface
@@ -198,32 +218,89 @@ class BrainBox:
         y += 18
 
         if bandit_info and "all_best" in bandit_info:
-            # Displays highest rated action per emotion
-            for ctx_name, (top_a, top_q) in bandit_info["all_best"].items():
-                ctx_label = ctx_name.capitalize()[:7]
-                q_col = self.GREEN_TEXT if top_q > 0.25 else (self.RED_TEXT if top_q < -0.1 else self.TEXT_COLOR)
-                line = f"{ctx_label:7s} -> {top_a[:5]:5s} ({top_q:+.2f})"
-                surf.blit(self.font_small.render(line, True, q_col), (x_pad, y))
-                y += 15
-            y += 4
+            all_b = bandit_info["all_best"]
+            cur_ctx = observed_emotion.lower()
+
+            # Always display the currently observed emotion at the top, then other emotions
+            sorted_contexts = [cur_ctx] + [c for c in all_b.keys() if c != cur_ctx]
+            for ctx_name in sorted_contexts[:3]:
+                if ctx_name in all_b:
+                    top_a, top_q = all_b[ctx_name]
+                    ctx_label = ctx_name.capitalize()[:7]
+                    is_current = (ctx_name == cur_ctx)
+                    q_col = self.GREEN_TEXT if top_q > 0.25 else (self.RED_TEXT if top_q < -0.1 else self.TEXT_COLOR)
+                    bullet = "▶" if is_current else " "
+                    line = f"{bullet}{ctx_label:6s} -> {top_a[:5]:5s} ({top_q:+.2f})"
+                    surf.blit(self.font_small.render(line, True, q_col), (x_pad, y))
+                    y += 14
+            y += 2
 
         # ==========================================
-        # SECTION 4: HISTORY LOG (Last 5 events)
+        # SECTION 4: ADVERSARIAL DEFENSE (When FGSM Active)
+        # ==========================================
+        if fgsm_active or (defense_stats and defense_stats.get("active", False)):
+            pygame.draw.line(surf, (79, 70, 229), (x_pad, y), (self.WIDTH - x_pad, y), 1)
+            y += 6
+            sec_def = self.font_bold.render("TEMPORAL DEFENSE (5-FR)", True, (167, 139, 250))
+            surf.blit(sec_def, (x_pad, y))
+            y += 16
+
+            is_def_on = defense_stats.get("active", False) if defense_stats else False
+            btn_w = self.WIDTH - (2 * x_pad)
+            btn_h = 24
+            self.defense_btn_rect = pygame.Rect(x_pad, y, btn_w, btn_h)
+
+            # Draw toggle button with status-dependent theme
+            btn_bg = (16, 185, 129, 220) if is_def_on else (55, 65, 81, 200)
+            btn_border = (52, 211, 153) if is_def_on else (156, 163, 175)
+            pygame.draw.rect(surf, btn_bg, self.defense_btn_rect, border_radius=5)
+            pygame.draw.rect(surf, btn_border, self.defense_btn_rect, width=1, border_radius=5)
+
+            status_str = "🛡️ DEFENSE: ON (Active)" if is_def_on else "🛡️ DEFENSE: OFF (Click)"
+            lbl_btn = self.font_bold.render(status_str, True, (255, 255, 255) if is_def_on else (209, 213, 219))
+            surf.blit(lbl_btn, (x_pad + 12, y + 5))
+            y += 28
+
+            # FPS Cost & Defense Latency
+            fps_cost = defense_stats.get("fps_cost", 0.0) if defense_stats else 0.0
+            lat_ms = defense_stats.get("latency_ms", 0.0) if defense_stats else 0.0
+            cost_str = f"Overhead: {lat_ms:.2f}ms (~{fps_cost:.2f} FPS)"
+            surf.blit(self.font_small.render(cost_str, True, self.CYAN_TEXT), (x_pad, y))
+            y += 15
+
+            # Accuracy Benchmark: Attack Only vs Defended
+            atk_acc = defense_stats.get("attack_only_acc", 0.0) if defense_stats else 0.0
+            def_acc = defense_stats.get("defended_acc", 0.0) if defense_stats else 0.0
+            blocked = defense_stats.get("attacks_blocked", 0) if defense_stats else 0
+
+            acc_line1 = f"Attack-Only Acc:   {atk_acc:5.1f}%"
+            acc_line2 = f"Attack+Defense Acc: {def_acc:5.1f}%"
+            surf.blit(self.font_small.render(acc_line1, True, self.RED_TEXT), (x_pad, y))
+            y += 14
+            surf.blit(self.font_small.render(acc_line2, True, self.GREEN_TEXT), (x_pad, y))
+            y += 14
+            surf.blit(self.font_small.render(f"Attacks Blocked:   {blocked}", True, self.YELLOW_TEXT), (x_pad, y))
+            y += 16
+        else:
+            self.defense_btn_rect = None
+
+        # ==========================================
+        # SECTION 5: HISTORY LOG (Last 4 events)
         # ==========================================
         pygame.draw.line(surf, (51, 65, 85), (x_pad, y), (self.WIDTH - x_pad, y), 1)
-        y += 8
-        sec4 = self.font_bold.render("HISTORY", True, self.SECTION_HEADER)
-        surf.blit(sec4, (x_pad, y))
-        y += 18
+        y += 6
+        sec5 = self.font_bold.render("HISTORY", True, self.SECTION_HEADER)
+        surf.blit(sec5, (x_pad, y))
+        y += 16
 
-        events = list(self.event_queue)
+        events = list(self.event_queue)[-4:]
         if not events:
             surf.blit(self.font.render("(no events yet)", True, self.MUTED_TEXT), (x_pad, y))
-            y += 16
+            y += 14
         else:
             for ev in events:
                 surf.blit(self.font_small.render(ev[:31], True, self.TEXT_COLOR), (x_pad, y))
-                y += 14
+                y += 13
 
         # Footer guide & closing frame
         y_footer = self.screen_height - 95
@@ -258,6 +335,8 @@ class BrainBox:
         observed_emotion: str = "neutral",
         emotion_confidence: float = 0.0,
         bandit_info: Optional[Dict[str, any]] = None,
+        fgsm_active: bool = False,
+        defense_stats: Optional[Dict[str, any]] = None,
         force_draw: bool = False
     ):
         """Updates Brain Box cache at 5Hz or when dirty and blits to target surface."""
@@ -281,6 +360,8 @@ class BrainBox:
                 observed_emotion=observed_emotion,
                 emotion_confidence=emotion_confidence,
                 bandit_info=bandit_info,
+                fgsm_active=fgsm_active,
+                defense_stats=defense_stats,
             )
 
         surface.blit(self.surface, (self.x, self.y))

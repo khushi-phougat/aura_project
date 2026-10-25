@@ -1,66 +1,66 @@
 {
   "q_values": {
     "happy": {
-      "idle": 1.0,
-      "walk": 0.2,
-      "run": 1.0,
-      "jump_fall": 0.2,
+      "idle": 0.2,
+      "walk": 0.3,
+      "run": 0.6,
+      "jump_fall": 0.8,
       "slide": 1.0
     },
     "sad": {
-      "idle": 0.2,
-      "walk": 0.2,
-      "run": 0.2,
+      "idle": 0.5,
+      "walk": 0.3,
+      "run": 0.1,
       "jump_fall": 0.2,
       "slide": 0.2
     },
     "surprised": {
       "idle": 0.2,
-      "walk": 0.2,
-      "run": 0.2,
-      "jump_fall": 0.2,
-      "slide": 0.2
+      "walk": 0.3,
+      "run": 0.7,
+      "jump_fall": 0.9,
+      "slide": 0.4
     },
     "fearful": {
-      "idle": 1.0,
-      "walk": 0.2,
+      "idle": 0.8,
+      "walk": 0.3,
       "run": 0.2,
-      "jump_fall": 0.2,
-      "slide": 0.2
+      "jump_fall": 0.1,
+      "slide": 0.1
     },
     "neutral": {
-      "idle": -1.0,
-      "walk": -1.0,
-      "run": -0.14285714285714282,
-      "jump_fall": -0.3333333333333333,
-      "slide": -1.0
+      "idle": 0.5,
+      "walk": 0.5,
+      "run": 0.6,
+      "jump_fall": 0.5,
+      "slide": 0.1333333333333333
     }
   },
   "action_counts": {
     "happy": {
       "idle": 1,
-      "walk": 0,
-      "run": 3,
-      "jump_fall": 0,
-      "slide": 1
+      "walk": 1,
+      "run": 2,
+      "jump_fall": 2,
+      "slide": 3
     },
     "sad": {
-      "idle": 0,
-      "walk": 0,
+      "idle": 1,
+      "walk": 1,
       "run": 0,
       "jump_fall": 0,
       "slide": 0
     },
     "surprised": {
       "idle": 0,
-      "walk": 0,
-      "run": 0,
-      "jump_fall": 0,
-      "slide": 0
+      "walk": 1,
+      "run": 2,
+      "jump_fall": 2,
+      "slide": 1
     },
     "fearful": {
-      "idle": 1,
-      "walk": 0,
+      "idle": 2,
+      "walk": 1,
       "run": 0,
       "jump_fall": 0,
       "slide": 0
@@ -68,11 +68,11 @@
     "neutral": {
       "idle": 1,
       "walk": 1,
-      "run": 7,
-      "jump_fall": 3,
-      "slide": 1
+      "run": 2,
+      "jump_fall": 1,
+      "slide": 3
     }
   },
-  "total_decisions": 9,
-  "total_rewards": 3
+  "total_decisions": 5,
+  "total_rewards": 1
 }

@@ -45,6 +45,7 @@ from chat_box import ChatBox
 from contextual_bandit import ContextualBandit
 from face_expression import FaceExpressionRecognizer
 from pet_animator import PetAnimator
+from temporal_defense import TemporalSmoothingDefense
 
 # ---------- MediaPipe hand tracker wrapper ----------
 HAND_CONNECTIONS = [
@@ -402,9 +403,10 @@ def main():
     # Face landmark cache for rendering
     face_landmarks = None
 
-    # FGSM Adversarial Attack module
+    # FGSM Adversarial Attack & Temporal Defense modules
     fgsm_attack = FGSMAttack(epsilon=0.06)
     fgsm_hurt_cooldown = 0.0  # cooldown to avoid spamming hurt animation
+    temporal_defense = TemporalSmoothingDefense(window_size=5)
 
     print("=" * 65)
     print("AURA AUTONOMOUS PET RUNTIME INITIALIZED:")
@@ -415,7 +417,9 @@ def main():
     print("  👎 Thumbs Down: Punish cat (-1) for current action in this emotion")
     print("  [Space/Bksp]:   Manual keyboard reward/punish backup")
     print("  [H] Toggle Sidebar | [T] Toggle Chat Box")
-    print("  [F] Toggle FGSM Attack | [+/-] Adjust Noise Level")
+    print("  [F] Toggle FGSM Attack | [D] Toggle Temporal Defense")
+    print("  [+/-] Adjust Noise Level | Mouse: Drag Slider / Click Defense")
+    print("  [R] Reset Bandit Policy | [E] Export Academic Robustness Report")
     print("=" * 65)
 
     running = True
@@ -449,6 +453,15 @@ def main():
                 # Check FGSM slider mouse interaction
                 if fgsm_attack.active and fgsm_attack.handle_mouse_event(event, cam_x, cam_y, cam_w):
                     continue
+                # Check Brain Box defense toggle click
+                if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                    action = brain_box.handle_click(event.pos)
+                    if action == "TOGGLE_DEFENSE":
+                        def_state = temporal_defense.toggle()
+                        status_str = "ENABLED" if def_state else "DISABLED"
+                        brain_box.log_event(f"Temporal Defense {status_str} (5-frame)")
+                        chat_box.add_message("System", f"🛡️ Temporal Defense {status_str}", "happy" if def_state else "neutral")
+                        continue
             elif event.type == pygame.KEYDOWN:
                 # Chat Box priority if typing
                 if chat_box.active or (event.key == pygame.K_t and not chat_box.active):
@@ -520,6 +533,19 @@ def main():
                     if not new_state and cat_status == "ACTIVE":
                         # Restore cat to normal state when attack is turned off
                         pet.set_mood_tint((255, 255, 255))
+                elif event.key == pygame.K_d:
+                    def_state = temporal_defense.toggle()
+                    status_str = "ENABLED" if def_state else "DISABLED"
+                    brain_box.log_event(f"Temporal Defense {status_str} (5-frame)")
+                    chat_box.add_message("System", f"🛡️ Temporal Defense {status_str}", "happy" if def_state else "neutral")
+                elif event.key == pygame.K_r:
+                    bandit.reset_policy()
+                    brain_box.log_event("Bandit Policy Reset to Baseline")
+                    chat_box.add_message("System", "🔄 Learned preferences reset to baseline blank slate.", "neutral")
+                elif event.key == pygame.K_e:
+                    report_file = temporal_defense.export_benchmark_report(epsilon=fgsm_attack.epsilon)
+                    brain_box.log_event("Robustness Report Exported!")
+                    chat_box.add_message("System", "📄 Benchmark Report saved to reports/", "happy")
                 elif event.key in (pygame.K_EQUALS, pygame.K_PLUS, pygame.K_KP_PLUS):
                     if fgsm_attack.active:
                         fgsm_attack.adjust_epsilon(0.01)
@@ -574,20 +600,49 @@ def main():
         if lm and config.SHOW_LANDMARKS:
             tracker.draw_landmarks(frame, lm)
 
-        # Evaluate FGSM attack effectiveness & update visual comparison
+        # Apply Temporal Smoothing Defense (averaging/voting over last 5 predictions)
+        defended_gesture, def_score = temporal_defense.process(
+            raw_gesture=raw_gesture,
+            raw_score=g_score,
+            base_fps=clock.get_fps()
+        )
+
+        # Effective gesture used by the pet: defended gesture if defense ON, else raw gesture
+        active_gesture = defended_gesture if temporal_defense.active else raw_gesture
+
+        # Evaluate FGSM attack effectiveness & record defense comparison
+        defense_blocked_attack = False
         if fgsm_attack.active:
             fgsm_attack.last_attacked_gesture = raw_gesture
             fgsm_attack.last_attacked_score = g_score
 
+            # Record comparative accuracy: clean ground truth vs raw attack vs defended
+            temporal_defense.record_comparison(
+                clean_gesture=clean_gesture,
+                raw_attacked_gesture=raw_gesture,
+                defended_gesture=defended_gesture
+            )
+
             fgsm_hurt_cooldown = max(0.0, fgsm_hurt_cooldown - dt)
             hand_was_detected = (lm is not None) or (clean_lm is not None)
+
+            # Attack evaluation on raw perception
             attack_won = fgsm_attack.evaluate_attack(
                 gesture_before=clean_gesture,
                 gesture_after=raw_gesture,
                 hand_detected=hand_was_detected,
             )
-            # When attack succeeds: cat reacts with hurt animation
-            if attack_won and cat_status == "ACTIVE" and emotion_overlay == "NONE" and fgsm_hurt_cooldown <= 0.0:
+
+            # Check if defense successfully blocked the attack
+            if temporal_defense.active:
+                # Defense succeeds if defended gesture restored the clean gesture or avoided confusion
+                defense_blocked_attack = (
+                    (clean_gesture != "NONE" and defended_gesture == clean_gesture)
+                    or (not attack_won)
+                )
+
+            # Cat reacts with hurt animation ONLY if attack succeeded AND defense did NOT block it
+            if attack_won and (not defense_blocked_attack) and cat_status == "ACTIVE" and emotion_overlay == "NONE" and fgsm_hurt_cooldown <= 0.0:
                 fgsm_hurt_cooldown = 3.0  # 3s cooldown between hurt triggers
                 previous_animation = current_animation
                 emotion_overlay = "HURT"
@@ -596,6 +651,15 @@ def main():
                 pet.set_mood_tint((255, 80, 80))
                 brain_box.log_event(f"FGSM flipped {clean_gesture} -> {raw_gesture}! Cat hurt!")
                 chat_box.add_message("Pet", f"*hisses* Vision distorted! ({clean_gesture} broke)", "fearful")
+            elif defense_blocked_attack and emotion_overlay == "HURT":
+                # When defense succeeds, cancel hurt state and restore cat to normal behavior immediately
+                emotion_overlay = "NONE"
+                overlay_timer = 0.0
+                current_animation = previous_animation if previous_animation else "idle"
+                pet.set_animation(current_animation, restart=True)
+                pet.set_mood_tint((255, 255, 255))
+                brain_box.log_event(f"Defense blocked attack! Cat recovered.")
+                chat_box.add_message("System", f"🛡️ Temporal Defense restored vision to {clean_gesture}!", "happy")
 
         # B. Facial Expression Recognition with MediaPipe FaceLandmarker
         f_emotion, f_conf, blendshapes, face_lms = face_recognizer.process(rgb_small)
@@ -609,18 +673,18 @@ def main():
         if face_landmarks:
             face_recognizer.draw_face_box_and_emotion(frame, face_landmarks, observed_emotion, emotion_confidence)
 
-        # Gesture temporal debouncing
-        if raw_gesture == last_raw_gesture:
+        # Gesture temporal debouncing (using defended gesture if defense ON)
+        if active_gesture == last_raw_gesture:
             gesture_streak += 1
         else:
-            last_raw_gesture = raw_gesture
+            last_raw_gesture = active_gesture
             gesture_streak = 1
 
         if gesture_streak >= 2:
-            detected_gesture = raw_gesture
+            detected_gesture = active_gesture
 
         # Latch release when hand is neutral/none
-        if raw_gesture == "NONE" and gesture_streak >= 3:
+        if active_gesture == "NONE" and gesture_streak >= 3:
             active_gesture_handled = False
 
         # ----------------------------------------------------
@@ -894,8 +958,12 @@ def main():
             o_surf = hud_font.render(f"Reaction: {emotion_overlay} ({overlay_timer:3.1f}s)", True, overlay_color)
             screen.blit(o_surf, (cam_x + 12, cam_y + 76))
 
-        # FGSM Attack Overlay (red border, noise meter, confusion indicator)
-        fgsm_attack.draw_attack_overlay(screen, camera_rect, hud_font, cam_x, cam_y)
+        # FGSM Attack Overlay (red border, noise meter, confusion indicator, defense status)
+        fgsm_attack.draw_attack_overlay(
+            screen, camera_rect, hud_font, cam_x, cam_y,
+            defense_active=temporal_defense.active,
+            defense_blocked=defense_blocked_attack
+        )
 
         # Draw Bottom Black Panel (60px) - Manual buttons removed
         draw_autonomous_bottom_bar(
@@ -912,7 +980,7 @@ def main():
         # Left: Chat Box
         chat_box.update_and_draw(surface=screen)
 
-        # Right: Autonomous Brain Box
+        # Right: Autonomous Brain Box with Defense Control & Benchmarking
         brain_box.update_and_draw(
             surface=screen,
             current_animation=current_animation,
@@ -927,6 +995,8 @@ def main():
             observed_emotion=observed_emotion,
             emotion_confidence=emotion_confidence,
             bandit_info=bandit_telemetry,
+            fgsm_active=fgsm_attack.active,
+            defense_stats=temporal_defense.get_comparison_stats(),
         )
 
         pygame.display.flip()

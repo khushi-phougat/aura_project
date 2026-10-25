@@ -253,7 +253,8 @@ class FGSMAttack:
         self.attack_succeeded = self.confused_frames >= self.confusion_threshold
         return self.attack_succeeded
 
-    def draw_attack_overlay(self, screen, camera_rect, hud_font, cam_x: int, cam_y: int):
+    def draw_attack_overlay(self, screen, camera_rect, hud_font, cam_x: int, cam_y: int,
+                            defense_active: bool = False, defense_blocked: bool = False):
         """
         Draw FGSM attack visual indicators on the main screen.
 
@@ -261,6 +262,7 @@ class FGSMAttack:
         - Interactive draggable epsilon slider bar
         - Real-time comparison (Clean input vs Adversarially perturbed prediction)
         - Confusion and attack success rate telemetry
+        - Defense status and block indicators
         """
         import pygame
 
@@ -338,7 +340,10 @@ class FGSMAttack:
         screen.blit(atk_text, (badge_x + 115, badge_y + 44))
 
         # Status / Result Indicator
-        if self.attack_succeeded:
+        if defense_active and defense_blocked:
+            res_str = "🛡️ ATTACK BLOCKED BY DEFENSE!"
+            res_col = (52, 211, 153)  # emerald green
+        elif self.attack_succeeded:
             res_str = "💥 PERCEPTION BROKEN! (Success)"
             res_col = (250, 204, 21)  # bright yellow
         elif self.confused_frames > 0:
@@ -355,14 +360,15 @@ class FGSMAttack:
 
         # Bottom hint / helper text
         stat_rate = (self.total_confused_frames / max(1, self.total_attack_frames)) * 100.0
-        stats_str = f"Disruption Rate: {stat_rate:.0f}%  |  Drag slider or [+/-]"
+        def_tag = "Def: ON" if defense_active else "Def: OFF"
+        stats_str = f"Disrupt: {stat_rate:.0f}% | [{def_tag}] | Drag ε or [+/-]"
         stat_label = hud_font.render(stats_str, True, (180, 150, 160))
         screen.blit(stat_label, (badge_x + 8, badge_y + 76))
 
         # Key hints at bottom-right of camera
         hint_y = cam_y + camera_rect.height - 18
-        hint_surf = hud_font.render("[F] Attack Off  |  Click & Drag Slider", True, (255, 160, 160))
-        screen.blit(hint_surf, (cam_x + camera_rect.width - 240, hint_y))
+        hint_surf = hud_font.render("[F] Attack Off  |  [D] Toggle Defense", True, (255, 160, 160))
+        screen.blit(hint_surf, (cam_x + camera_rect.width - 250, hint_y))
 
     def get_stats(self) -> dict:
         """Return current attack statistics for telemetry/logging."""

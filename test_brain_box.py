@@ -17,7 +17,7 @@ def test_brain_box():
     
     # 1. Test initialization
     bb = BrainBox(screen_height=height, screen_width=width)
-    assert bb.WIDTH == 240
+    assert bb.WIDTH == 250
     assert bb.visible is True
     print("BrainBox initialization: PASS")
     

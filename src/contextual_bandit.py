@@ -61,6 +61,16 @@ class ContextualBandit:
                 self.q_values[ctx] = {a: 0.2 for a in self.actions}
                 self.action_counts[ctx] = {a: 0 for a in self.actions}
 
+    def reset_policy(self):
+        """Reset all learned Q-values and action counts to baseline fresh state."""
+        self.q_values.clear()
+        self.action_counts.clear()
+        self._init_tables()
+        self.total_decisions = 0
+        self.total_rewards = 0
+        self.save_policy()
+        print("Contextual Bandit policy reset to clean baseline.")
+
     def select_action(self, context: str) -> Tuple[str, bool]:
         """
         Selects an autonomous action given the current facial expression context.
@@ -117,8 +127,22 @@ class ContextualBandit:
         ctx = context.lower() if context in self.contexts else "neutral"
         if ctx not in self.q_values:
             return "idle", 0.0
-        best_a = max(self.q_values[ctx], key=lambda a: self.q_values[ctx][a])
-        return best_a, self.q_values[ctx][best_a]
+
+        scores = self.q_values[ctx]
+        counts = self.action_counts.get(ctx, {})
+        max_q = max(scores.values())
+
+        # If multiple actions have the same top Q-value, break ties by:
+        # 1. Total positive feedback count (action_counts)
+        # 2. Or prefer non-idle actions if rewarded equally
+        candidates = [a for a, q in scores.items() if abs(q - max_q) < 1e-5]
+        if len(candidates) == 1:
+            best_a = candidates[0]
+        else:
+            # Sort candidates by action count descending, then non-idle first
+            best_a = max(candidates, key=lambda a: (counts.get(a, 0), 0 if a == "idle" else 1))
+
+        return best_a, scores[best_a]
 
     def save_policy(self):
         """Saves bandit Q-values and counts to JSON file."""
