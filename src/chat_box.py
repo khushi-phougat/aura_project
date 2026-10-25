@@ -88,8 +88,24 @@ class ChatBox:
         self.INPUT_BG = (15, 23, 42, 240)          # Slate dark input box
         self.INPUT_BORDER_ACTIVE = (56, 189, 248)  # Active focus border
 
+        # Optional speech AI integration
+        self.speech_ai = None
+
         # Seed welcome message
         self.add_message("Pet", "Meow! Press [T] to talk with me.", "neutral")
+
+    def attach_speech_ai(self, speech_ai):
+        """Attaches a CatSpeechAI instance to stream responses into the chat box."""
+        self.speech_ai = speech_ai
+
+    def poll_speech_ai(self):
+        """Polls for any pending background generated speech from the pet."""
+        if self.speech_ai is None:
+            return
+        item = self.speech_ai.poll_speech()
+        if item:
+            text, emotion = item
+            self.add_message("Pet", text, emotion)
 
     def add_message(self, role: str, text: str, emotion: str = "neutral"):
         self.history.append({
@@ -365,6 +381,8 @@ class ChatBox:
 
     def update_and_draw(self, surface: pygame.Surface, force_draw: bool = False):
         """Renders and blits onto the target Pygame screen."""
+        self.poll_speech_ai()
+
         if self.needs_redraw or self.active or force_draw:
             self.render()
             self.needs_redraw = False

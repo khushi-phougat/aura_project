@@ -1,11 +1,11 @@
 {
   "q_values": {
     "happy": {
-      "idle": 0.2,
+      "idle": 1.0,
       "walk": 0.2,
       "run": 1.0,
       "jump_fall": 0.2,
-      "slide": 0.2
+      "slide": 1.0
     },
     "sad": {
       "idle": 0.2,
@@ -29,20 +29,20 @@
       "slide": 0.2
     },
     "neutral": {
-      "idle": 0.2,
+      "idle": -1.0,
       "walk": -1.0,
-      "run": 0.2,
+      "run": -0.14285714285714282,
       "jump_fall": -0.3333333333333333,
-      "slide": 0.2
+      "slide": -1.0
     }
   },
   "action_counts": {
     "happy": {
-      "idle": 0,
+      "idle": 1,
       "walk": 0,
-      "run": 2,
+      "run": 3,
       "jump_fall": 0,
-      "slide": 0
+      "slide": 1
     },
     "sad": {
       "idle": 0,
@@ -66,13 +66,13 @@
       "slide": 0
     },
     "neutral": {
-      "idle": 0,
+      "idle": 1,
       "walk": 1,
-      "run": 5,
+      "run": 7,
       "jump_fall": 3,
-      "slide": 0
+      "slide": 1
     }
   },
-  "total_decisions": 27,
-  "total_rewards": 11
+  "total_decisions": 9,
+  "total_rewards": 3
 }

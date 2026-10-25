@@ -78,7 +78,16 @@ def test_letterbox_and_chat_system():
     # 8. Render test onto screen surface
     screen = pygame.Surface((config.SCREEN_WIDTH, config.SCREEN_HEIGHT))
     screen.fill((0, 0, 0))
-    bb.update_and_draw(screen, gesture="PEACE", gesture_conf=0.9, emotion="happy", emotion_conf=0.9, agent=pet, force_draw=True)
+    bb.update_and_draw(
+        surface=screen,
+        current_animation="idle",
+        frame_idx=1,
+        total_frames=10,
+        detected_gesture="PEACE",
+        observed_emotion="happy",
+        emotion_confidence=0.9,
+        force_draw=True
+    )
     chat.update_and_draw(screen, force_draw=True)
     assert screen.get_at((10, 10))[3] == 255  # Screen is opaque black base
     print("Screen UI Render & Blit: PASS")

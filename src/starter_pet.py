@@ -38,7 +38,9 @@ import pygame
 
 # Import AURA components & configs
 import config
+from adversarial_attack import FGSMAttack
 from brain_box import BrainBox
+from cat_speech_ai import CatSpeechAI
 from chat_box import ChatBox
 from contextual_bandit import ContextualBandit
 from face_expression import FaceExpressionRecognizer
@@ -324,6 +326,8 @@ def main():
     # Left Sidebar (250px): Chat Box
     # Right Sidebar (250px): Autonomous Brain Box
     chat_box = ChatBox(screen_height=screen_h, screen_width=screen_w, x_offset=0)
+    speech_ai = CatSpeechAI(use_llm_if_available=True, max_words=10)
+    chat_box.attach_speech_ai(speech_ai)
     brain_box = BrainBox(screen_height=screen_h, screen_width=screen_w, x_offset=screen_w - 250)
 
     # Font setup
@@ -398,6 +402,10 @@ def main():
     # Face landmark cache for rendering
     face_landmarks = None
 
+    # FGSM Adversarial Attack module
+    fgsm_attack = FGSMAttack(epsilon=0.06)
+    fgsm_hurt_cooldown = 0.0  # cooldown to avoid spamming hurt animation
+
     print("=" * 65)
     print("AURA AUTONOMOUS PET RUNTIME INITIALIZED:")
     print("  The cat observes your face and decides actions autonomously.")
@@ -407,6 +415,7 @@ def main():
     print("  👎 Thumbs Down: Punish cat (-1) for current action in this emotion")
     print("  [Space/Bksp]:   Manual keyboard reward/punish backup")
     print("  [H] Toggle Sidebar | [T] Toggle Chat Box")
+    print("  [F] Toggle FGSM Attack | [+/-] Adjust Noise Level")
     print("=" * 65)
 
     running = True
@@ -436,6 +445,10 @@ def main():
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 running = False
+            elif event.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP, pygame.MOUSEMOTION):
+                # Check FGSM slider mouse interaction
+                if fgsm_attack.active and fgsm_attack.handle_mouse_event(event, cam_x, cam_y, cam_w):
+                    continue
             elif event.type == pygame.KEYDOWN:
                 # Chat Box priority if typing
                 if chat_box.active or (event.key == pygame.K_t and not chat_box.active):
@@ -458,6 +471,7 @@ def main():
                     if cat_status == "ACTIVE" and emotion_overlay == "NONE":
                         # Reward current action for currently observed emotion
                         bandit.update_reward(1.0, context=observed_emotion, action=current_animation)
+                        speech_ai.on_reward_received(1.0, observed_emotion, current_animation)
                         previous_animation = current_animation
                         emotion_overlay = "HAPPY"
                         overlay_timer = overlay_duration
@@ -469,6 +483,7 @@ def main():
                     if cat_status == "ACTIVE" and emotion_overlay == "NONE":
                         # Punish current action for currently observed emotion
                         bandit.update_reward(-1.0, context=observed_emotion, action=current_animation)
+                        speech_ai.on_reward_received(-1.0, observed_emotion, current_animation)
                         previous_animation = current_animation
                         emotion_overlay = "HURT"
                         overlay_timer = overlay_duration
@@ -496,6 +511,24 @@ def main():
                         pet_spawned = False
                         brain_box.log_event("Cat Despawned (Key S)")
 
+                # FGSM Adversarial Attack Controls
+                elif event.key == pygame.K_f:
+                    new_state = fgsm_attack.toggle()
+                    state_str = "ENABLED" if new_state else "DISABLED"
+                    brain_box.log_event(f"FGSM Attack {state_str} (ε={fgsm_attack.epsilon:.3f})")
+                    chat_box.add_message("System", f"⚡ FGSM Attack {state_str}", "fearful" if new_state else "neutral")
+                    if not new_state and cat_status == "ACTIVE":
+                        # Restore cat to normal state when attack is turned off
+                        pet.set_mood_tint((255, 255, 255))
+                elif event.key in (pygame.K_EQUALS, pygame.K_PLUS, pygame.K_KP_PLUS):
+                    if fgsm_attack.active:
+                        fgsm_attack.adjust_epsilon(0.01)
+                        brain_box.log_event(f"FGSM ε ↑ {fgsm_attack.epsilon:.3f}")
+                elif event.key in (pygame.K_MINUS, pygame.K_KP_MINUS):
+                    if fgsm_attack.active:
+                        fgsm_attack.adjust_epsilon(-0.01)
+                        brain_box.log_event(f"FGSM ε ↓ {fgsm_attack.epsilon:.3f}")
+
         if not running:
             break
 
@@ -520,13 +553,54 @@ def main():
         small_frame = cv2.resize(frame, (proc_w, proc_h))
         rgb_small = cv2.cvtColor(small_frame, cv2.COLOR_BGR2RGB)
 
-        # A. Hand Gesture Tracking (for summon / dismiss / reward / punish)
+        # Apply FGSM adversarial noise to the processing frame (before gesture recognition)
+        # 1. First, check perception on the clean frame when FGSM is active to establish ground truth
+        clean_lm = None
+        clean_gesture = "NONE"
+        clean_score = 0.0
+
+        if fgsm_attack.active:
+            clean_lm, clean_gesture, clean_score = tracker.process(rgb_small)
+            fgsm_attack.last_clean_gesture = clean_gesture
+            fgsm_attack.last_clean_score = clean_score
+
+            # Perturb frame with adversarial FGSM noise
+            rgb_small = fgsm_attack.apply(rgb_small)
+            # Also apply visible noise to display frame so user can see the perturbation
+            frame = fgsm_attack.apply(frame)
+
+        # A. Hand Gesture Tracking (for summon / dismiss / reward / punish) on the perturbed input
         lm, raw_gesture, g_score = tracker.process(rgb_small)
         if lm and config.SHOW_LANDMARKS:
             tracker.draw_landmarks(frame, lm)
 
+        # Evaluate FGSM attack effectiveness & update visual comparison
+        if fgsm_attack.active:
+            fgsm_attack.last_attacked_gesture = raw_gesture
+            fgsm_attack.last_attacked_score = g_score
+
+            fgsm_hurt_cooldown = max(0.0, fgsm_hurt_cooldown - dt)
+            hand_was_detected = (lm is not None) or (clean_lm is not None)
+            attack_won = fgsm_attack.evaluate_attack(
+                gesture_before=clean_gesture,
+                gesture_after=raw_gesture,
+                hand_detected=hand_was_detected,
+            )
+            # When attack succeeds: cat reacts with hurt animation
+            if attack_won and cat_status == "ACTIVE" and emotion_overlay == "NONE" and fgsm_hurt_cooldown <= 0.0:
+                fgsm_hurt_cooldown = 3.0  # 3s cooldown between hurt triggers
+                previous_animation = current_animation
+                emotion_overlay = "HURT"
+                overlay_timer = overlay_duration
+                pet.set_animation("hurt", restart=True)
+                pet.set_mood_tint((255, 80, 80))
+                brain_box.log_event(f"FGSM flipped {clean_gesture} -> {raw_gesture}! Cat hurt!")
+                chat_box.add_message("Pet", f"*hisses* Vision distorted! ({clean_gesture} broke)", "fearful")
+
         # B. Facial Expression Recognition with MediaPipe FaceLandmarker
         f_emotion, f_conf, blendshapes, face_lms = face_recognizer.process(rgb_small)
+        if f_emotion != observed_emotion and cat_status == "ACTIVE":
+            speech_ai.on_emotion_changed(new_emotion=f_emotion, old_emotion=observed_emotion)
         observed_emotion = f_emotion
         emotion_confidence = f_conf
         face_landmarks = face_lms
@@ -608,6 +682,7 @@ def main():
                 active_gesture_handled = True
                 # Reinforce contextual bandit with +1 reward
                 bandit.update_reward(1.0, context=observed_emotion, action=current_animation)
+                speech_ai.on_reward_received(1.0, observed_emotion, current_animation)
                 previous_animation = current_animation
                 emotion_overlay = "HAPPY"
                 overlay_timer = overlay_duration
@@ -621,6 +696,7 @@ def main():
                 active_gesture_handled = True
                 # Penalize contextual bandit with -1 reward
                 bandit.update_reward(-1.0, context=observed_emotion, action=current_animation)
+                speech_ai.on_reward_received(-1.0, observed_emotion, current_animation)
                 previous_animation = current_animation
                 emotion_overlay = "HURT"
                 overlay_timer = overlay_duration
@@ -640,6 +716,11 @@ def main():
                 decision_timer = DECISION_INTERVAL
                 # Choose autonomous action conditioned on user's face expression
                 chosen_action, is_exploring = bandit.select_action(context=observed_emotion)
+                speech_ai.on_bandit_decision(
+                    emotion=observed_emotion,
+                    action=chosen_action,
+                    is_exploring=is_exploring
+                )
                 if chosen_action != current_animation:
                     current_animation = chosen_action
                     previous_animation = chosen_action
@@ -813,6 +894,9 @@ def main():
             o_surf = hud_font.render(f"Reaction: {emotion_overlay} ({overlay_timer:3.1f}s)", True, overlay_color)
             screen.blit(o_surf, (cam_x + 12, cam_y + 76))
 
+        # FGSM Attack Overlay (red border, noise meter, confusion indicator)
+        fgsm_attack.draw_attack_overlay(screen, camera_rect, hud_font, cam_x, cam_y)
+
         # Draw Bottom Black Panel (60px) - Manual buttons removed
         draw_autonomous_bottom_bar(
             screen=screen,
@@ -848,6 +932,10 @@ def main():
         pygame.display.flip()
 
     # Cleanup
+    try:
+        speech_ai.stop()
+    except Exception:
+        pass
     try:
         tracker.close()
     except Exception:
