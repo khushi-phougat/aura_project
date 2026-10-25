@@ -1,6 +1,9 @@
 # AURA: Autonomous Companion Pet System
+*(Adversarial Robustness Analysis of User-Responsive Agents)*
 
-**AURA** is an interactive, vision-driven autonomous desktop companion pet. It blends real-time computer vision, affective computing, and reinforcement learning to perceive user gestures and facial emotions, autonomously decide how to react, and learn user preferences over time.
+**AURA** is an interactive, vision-driven autonomous desktop companion pet. It unifies real-time computer vision, affective computing, reinforcement learning, and adversarial machine learning into a 30 FPS closed-loop interactive desktop experience.
+
+The system studies how live perception models (hand tracking, gesture recognition, facial expression analysis) behave when subjected to adversarial perturbations (FGSM) in real time, how those perturbations degrade autonomous decision-making policies, and how lightweight temporal smoothing defenses can restore stability and autonomy.
 
 ---
 
@@ -12,26 +15,39 @@
   - ✊ **Closed Fist**: Dismisses the pet (plays dead, then gracefully fades out).
   - 👍 **Thumbs Up**: Positive reinforcement (`+1` reward) triggering a happy celebration bounce.
   - 👎 **Thumbs Down**: Negative reinforcement (`-1` penalty) triggering a hurt reaction.
-- **Facial Emotion Recognition (MediaPipe FaceLandmarker & Blendshapes)**:
-  - Continuously monitors facial expressions in real-time, categorizing user affect into states such as `happy`, `sad`, `fearful`, `neutral`, and `surprised`.
+- **Facial Emotion Recognition (MediaPipe FaceLandmarker with Blendshapes)**:
+  - Continuously monitors facial muscle blendshapes in real time, classifying affect into `happy`, `sad`, `fearful`, `neutral`, and `surprised`.
 
 ### 2. Autonomous Cognition & Learning
-- **Contextual Bandit Policy**:
-  - Dynamically selects pet actions (`idle`, `walk`, `run`, `jump_fall`, `slide`, `perch`, `hide`) conditioned on the detected facial context.
-  - Uses an $\epsilon$-greedy exploration-exploitation strategy.
+- **Contextual Multi-Armed Bandit**:
+  - Dynamically selects companion behaviors (`idle`, `walk`, `run`, `jump_fall`, `slide`) conditioned on the user's detected facial emotion context.
+  - Employs an $\epsilon$-greedy exploration-exploitation strategy with incremental sample-average Q-learning updates.
   - Persists learned Q-value weights across sessions in `data/bandit_policy.json`.
-- **Emotion State Machine & Duration System**:
-  - Handles 4.0-second emotion display duration, cooldown periods, and smooth fade transitions.
-  - Coordinates action-priority rules: moving locomotion preserves trajectory with emotive color tints (yellow = happy, blue = sad, red = fearful), while stationary states show full reactive animations.
+- **Emotion State Machine & Priority System**:
+  - Enforces a 4.0-second emotion duration, cooldown periods, and smooth fade transitions.
+  - Coordinates action-priority rules: moving actions maintain trajectory with emotive color tints (yellow = happy, blue = sad, red = fearful), while stationary states execute full reactive sprite animations.
 - **Mesa Agent-Based Architecture**:
-  - Multi-agent foundation modeling state updates, environmental constraints, and interaction loops.
+  - Structured on Mesa 3.x (`AuraPetAgent`) for agent lifecycle management and multi-agent extensibility.
 
-### 3. Rich Multimodal Head-Up Display (HUD)
-- **Cinematic Letterbox Layout (1280x720)**:
-  - **Left Sidebar (250px)**: Multimodal Chat Box displaying speech history, dialog bubbles, and user input.
-  - **Center Viewport**: Real-time camera feed with face tracking brackets, emotion overlays, and animated sprite rendering.
-  - **Right Sidebar (250px)**: Brain Box telemetry inspector visualizing current facial expressions, bandit action choices, and real-time Q-value charts.
-  - **Bottom Status Bar**: System state, FPS, feedback triggers, and autonomous mode status.
+### 3. Adversarial Robustness & Temporal Defense
+- **Real-Time FGSM Adversarial Injection (`src/adversarial_attack.py`)**:
+  - Injects live Fast Gradient Sign Method (FGSM) noise directly into camera frames before MediaPipe inference.
+  - Interactive $\epsilon$ noise level adjustment ($0.01$ to $0.25$).
+  - Viewport pulses red and pet displays confusion/hurt animations when perception fails under attack.
+- **Temporal Smoothing Consensus Defense (`src/temporal_defense.py`)**:
+  - Implements a sliding-window consensus voting filter ($N = 5$) over recent frame predictions to reject transient adversarial flips.
+  - Tracks defense metrics: latency overhead (sub-millisecond), FPS cost, and total attacks blocked.
+
+### 4. Multimodal Dialogue & Letterbox HUD (1280×720)
+- **Left Sidebar (240px - Chat Box & CatSpeechAI)**:
+  - Threaded, non-blocking local speech engine that verbalizes the pet's rationale for decisions based on user emotion.
+  - Multimodal conflict detection: compares typed sentiment with facial expression; flags semantic poisoning attempts if modalities contradict.
+- **Center Viewport (720×540)**:
+  - Camera feed with face bounding brackets, emotion tags, adversarial overlay borders, and 100×100 animated pet sprites.
+- **Right Sidebar (250px - Brain Box Telemetry)**:
+  - Displays real-time facial expression confidence, chosen bandit action, exploit vs. explore tag, live Q-value chart, defense toggle status, and timestamped event history.
+- **Bottom Status Bar (60px)**:
+  - Displays system status, FPS, attack/defense telemetry, and interaction guides.
 
 ---
 
@@ -39,23 +55,28 @@
 
 ```text
 aura_project/
-├── assets/                 # Sprite sheets, audio, and visual assets
+├── assets/                 # Sprite sheets (idle, walk, run, jump, fall, hurt, slide, dead)
 ├── configs/                # Configuration YAML files
 ├── data/                   # Persisted bandit policies & runtime data
 │   └── bandit_policy.json
-├── models/                 # MediaPipe task models (gestures, face landmarker)
+├── models/                 # MediaPipe task models (gesture_recognizer, face_landmarker)
+├── reports/                # Exported academic robustness evaluation reports
 ├── scripts/
 │   └── benchmark_rq4.py    # Latency, FPS, and perception benchmarks
 ├── src/
-│   ├── starter_pet.py      # Main application entry point & run loop
-│   ├── brain_box.py        # Brain HUD telemetry component
-│   ├── chat_box.py         # Multimodal conversation & chat interface
-│   ├── contextual_bandit.py# Contextual Bandit RL engine
+│   ├── starter_pet.py      # Main application entry point & real-time loop
+│   ├── adversarial_attack.py# Real-time FGSM adversarial perturbation module
+│   ├── temporal_defense.py # Sliding-window temporal consensus defense
+│   ├── brain_box.py        # Brain Box telemetry & explainability HUD
+│   ├── chat_box.py         # Multimodal chat interface & conflict detector
+│   ├── cat_speech_ai.py    # Threaded lightweight contextual dialogue generator
+│   ├── contextual_bandit.py# Contextual Multi-Armed Bandit RL engine
 │   ├── emotion_system.py   # Emotion duration state machine & priority system
 │   ├── face_expression.py  # Face blendshape & emotion recognizer
-│   ├── mesa_pet_agent.py   # Mesa-based autonomous pet agent
-│   └── pet_animator.py     # Sprite sheet animation & rendering pipeline
-├── config.py               # Global display & capture settings
+│   ├── mesa_pet_agent.py   # Mesa 3.x companion agent model
+│   ├── pet_animator.py     # Frame-by-frame sprite animator pipeline
+│   └── config.py           # Resolution, camera, and runtime settings
+├── config.py               # Global root configuration
 ├── requirements.txt        # Python package dependencies
 └── README.md
 ```
@@ -69,13 +90,13 @@ aura_project/
 Ensure you have Python 3.10+ installed.
 
 ```powershell
-# Clone the repository and navigate into the project directory:
+# Navigate into the project directory:
 cd aura_project
 
 # Activate the virtual environment:
 .\.venv\Scripts\Activate.ps1
 
-# (Optional) Install / verify dependencies:
+# Verify dependencies:
 pip install -r requirements.txt
 ```
 
@@ -87,37 +108,61 @@ Launch the full interactive pet system:
 python src/starter_pet.py
 ```
 
-### 3. Controls & Interactions
+---
 
-| Input | Action / Purpose |
+## 🎮 Controls & Interactions
+
+### Hand Gestures (Webcam)
+| Gesture | Action / Effect |
 |---|---|
-| ✋ **Open Palm** | Summon / spawn pet onto wrist/screen |
-| ✊ **Closed Fist** | Dismiss pet (pet plays dead and disappears) |
-| 👍 **Thumbs Up** | Positive reinforcement (`+1` reward) |
-| 👎 **Thumbs Down** | Negative reinforcement (`-1` penalty) |
-| `Space` / `Backspace` | Backup keyboard reward (`+1`) / punish (`-1`) |
-| `q` | Quit application |
+| ✋ **Open Palm** | Summon / spawn pet into scene |
+| ✊ **Closed Fist** | Dismiss pet (pet plays dead then disappears) |
+| 👍 **Thumbs Up** | Positive reinforcement (`+1` reward) & happy bounce |
+| 👎 **Thumbs Down** | Negative reinforcement (`-1` penalty) & hurt reaction |
+
+### Keyboard & HUD Controls
+| Key / Input | Action / Purpose |
+|---|---|
+| `F` | Toggle FGSM adversarial attack ON / OFF |
+| `D` | Toggle Temporal Smoothing Defense ON / OFF |
+| `+` / `-` | Increase / decrease adversarial perturbation strength ($\epsilon$) |
+| `T` | Open / close text Chat Box |
+| `H` | Toggle Brain Box sidebar visibility |
+| `R` | Reset learned Contextual Bandit policy |
+| `E` | Export academic robustness evaluation report to `reports/` |
+| `Space` / `Backspace` | Manual backup reward (`+1`) / punish (`-1`) |
+| `Mouse Click` | Toggle defense button & drag $\epsilon$ slider directly on HUD |
+| `Q` / `Esc` | Quit application |
 
 ---
 
-## 🧪 Testing & Benchmarks
+## 🧪 Testing & Validation
 
-Run individual test suites to test isolated components:
+Run isolated component test suites:
 
 ```powershell
 # Test Brain Box telemetry rendering
 python test_brain_box.py
 
-# Test Chat Box interface
+# Test Chat Box & multimodal text interface
 python test_letterbox_chat.py
 
-# Test emotion durations & state transitions
+# Test emotion duration state machine & priority transitions
 python test_emotion_system.py
 
-# Test sprite animations & frame transitions
+# Test sprite animation playback & frame cycling
 python test_direct_animations.py
 
-# Run benchmark evaluation
+# Test CatSpeechAI response generator
+python test_speech_ai.py
+
+# Test FGSM attack generation
+python test_adversarial.py
+
+# Test temporal smoothing defense
+python test_temporal_defense.py
+
+# Run benchmark evaluation script (latency, throughput, FPS)
 python scripts/benchmark_rq4.py
 ```
 
@@ -126,8 +171,8 @@ python scripts/benchmark_rq4.py
 ## 🔧 Troubleshooting
 
 - **No Camera / Black Viewport**:
-  - Update `CAMERA_INDEX` in [config.py](file:///c:/Users/Khushi/Code/aura_project/config.py) (e.g., toggle between `0` and `1`).
-  - Verify other apps (Zoom, Teams, Discord) aren't locking your webcam.
+  - Update `CAMERA_INDEX` in [src/config.py](file:///c:/Users/Khushi/Code/aura_project/src/config.py) (e.g., switch between `0` and `1`).
+  - Ensure other applications (Teams, Discord, Zoom) are not holding exclusive webcam locks.
 - **Low FPS / Stuttering**:
-  - Perception resolution is downscaled by default (`PROCESS_WIDTH = 480`) to ensure 30+ FPS.
-  - Close intensive background applications or adjust `SMOOTHING` in [config.py](file:///c:/Users/Khushi/Code/aura_project/config.py).
+  - MediaPipe runs on downscaled frames (`PROCESS_WIDTH = 480`) to guarantee $\ge$ 30 FPS.
+  - If necessary, close heavy background apps or adjust `SMOOTHING` in [src/config.py](file:///c:/Users/Khushi/Code/aura_project/src/config.py).
