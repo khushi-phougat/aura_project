@@ -544,8 +544,9 @@ def main():
                     chat_box.add_message("System", "🔄 Learned preferences reset to baseline blank slate.", "neutral")
                 elif event.key == pygame.K_e:
                     report_file = temporal_defense.export_benchmark_report(epsilon=fgsm_attack.epsilon)
+                    report_name = Path(report_file).name
                     brain_box.log_event("Robustness Report Exported!")
-                    chat_box.add_message("System", "📄 Benchmark Report saved to reports/", "happy")
+                    chat_box.add_message("System", f"📄 Saved {report_name}", "happy")
                 elif event.key in (pygame.K_EQUALS, pygame.K_PLUS, pygame.K_KP_PLUS):
                     if fgsm_attack.active:
                         fgsm_attack.adjust_epsilon(0.01)

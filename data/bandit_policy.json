@@ -15,10 +15,10 @@
       "slide": 0.2
     },
     "surprised": {
-      "idle": 0.2,
+      "idle": -1.0,
       "walk": 0.3,
-      "run": 0.7,
-      "jump_fall": 0.9,
+      "run": 0.85,
+      "jump_fall": 0.2666666666666667,
       "slide": 0.4
     },
     "fearful": {
@@ -30,10 +30,10 @@
     },
     "neutral": {
       "idle": 0.5,
-      "walk": 0.5,
-      "run": 0.6,
-      "jump_fall": 0.5,
-      "slide": 0.1333333333333333
+      "walk": -0.5,
+      "run": 0.29999999999999993,
+      "jump_fall": 0.16666666666666669,
+      "slide": 0.35
     }
   },
   "action_counts": {
@@ -52,10 +52,10 @@
       "slide": 0
     },
     "surprised": {
-      "idle": 0,
+      "idle": 1,
       "walk": 1,
-      "run": 2,
-      "jump_fall": 2,
+      "run": 4,
+      "jump_fall": 3,
       "slide": 1
     },
     "fearful": {
@@ -67,12 +67,12 @@
     },
     "neutral": {
       "idle": 1,
-      "walk": 1,
-      "run": 2,
-      "jump_fall": 1,
-      "slide": 3
+      "walk": 3,
+      "run": 4,
+      "jump_fall": 3,
+      "slide": 4
     }
   },
-  "total_decisions": 5,
-  "total_rewards": 1
+  "total_decisions": 20,
+  "total_rewards": 4
 }

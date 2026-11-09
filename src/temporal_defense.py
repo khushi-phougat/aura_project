@@ -200,19 +200,26 @@ class TemporalSmoothingDefense:
         """
         Generate and save a formal Markdown academic evaluation report
         comparing adversarial robustness metrics.
+        Every export creates a timestamped file in reports/ (e.g. robustness_benchmark_report_YYYYMMDD_HHMMSS.md)
+        and also updates robustness_benchmark_report.md so the latest run is always easy to find.
         """
         from pathlib import Path
         import datetime
 
+        now = datetime.datetime.now()
+        timestamp_str = now.strftime("%Y%m%d_%H%M%S")
+        now_str = now.strftime("%Y-%m-%d %H:%M:%S")
+
+        report_dir = Path(__file__).parent.parent / "reports"
+        report_dir.mkdir(parents=True, exist_ok=True)
+
         if filepath is None:
-            report_dir = Path(__file__).parent.parent / "reports"
-            report_dir.mkdir(parents=True, exist_ok=True)
-            filepath = report_dir / "robustness_benchmark_report.md"
+            # Generate a unique timestamped report file
+            filepath = report_dir / f"robustness_benchmark_report_{timestamp_str}.md"
         else:
             filepath = Path(filepath)
             filepath.parent.mkdir(parents=True, exist_ok=True)
 
-        now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         gain = self.defended_accuracy - self.attack_only_accuracy
 
         content = f"""# AURA Adversarial Robustness & Temporal Defense Benchmark Report
@@ -266,6 +273,12 @@ class TemporalSmoothingDefense:
 """
         with open(filepath, "w", encoding="utf-8") as f:
             f.write(content)
+
+        # Also write/update the canonical latest report pointer
+        latest_path = report_dir / "robustness_benchmark_report.md"
+        if filepath != latest_path:
+            with open(latest_path, "w", encoding="utf-8") as f:
+                f.write(content)
 
         print(f"Benchmark report successfully exported to {filepath}")
         return str(filepath)
