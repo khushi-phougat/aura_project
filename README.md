@@ -44,6 +44,7 @@ The system studies how live perception models (hand tracking, gesture recognitio
   - Multimodal conflict detection: compares typed sentiment with facial expression; flags semantic poisoning attempts if modalities contradict.
 - **Center Viewport (720×540)**:
   - Camera feed with face bounding brackets, emotion tags, adversarial overlay borders, and 100×100 animated pet sprites.
+  - **Live Cat Mind Thought Bubble (`💭`)**: Animated thought bubble floating directly above the cat sprite revealing its inner monologue, bandit reasoning, and attack/defense thoughts in real time.
 - **Right Sidebar (250px - Brain Box Telemetry)**:
   - Displays real-time facial expression confidence, chosen bandit action, exploit vs. explore tag, live Q-value chart, defense toggle status, and timestamped event history.
 - **Bottom Status Bar (60px)**:

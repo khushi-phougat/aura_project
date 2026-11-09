@@ -46,6 +46,7 @@ from contextual_bandit import ContextualBandit
 from face_expression import FaceExpressionRecognizer
 from pet_animator import PetAnimator
 from temporal_defense import TemporalSmoothingDefense
+from cat_mind_llm import CatMindLLM
 
 # ---------- MediaPipe hand tracker wrapper ----------
 HAND_CONNECTIONS = [
@@ -408,6 +409,10 @@ def main():
     fgsm_hurt_cooldown = 0.0  # cooldown to avoid spamming hurt animation
     temporal_defense = TemporalSmoothingDefense(window_size=5)
 
+    # Cat Mind LLM Module (Inner Monologue & Thoughts)
+    cat_mind = CatMindLLM()
+    thought_font = pygame.font.SysFont("consolas", 12, bold=True)
+
     print("=" * 65)
     print("AURA AUTONOMOUS PET RUNTIME INITIALIZED:")
     print("  The cat observes your face and decides actions autonomously.")
@@ -485,6 +490,11 @@ def main():
                         # Reward current action for currently observed emotion
                         bandit.update_reward(1.0, context=observed_emotion, action=current_animation)
                         speech_ai.on_reward_received(1.0, observed_emotion, current_animation)
+                        cat_mind.request_thought(
+                            emotion=observed_emotion,
+                            action=current_animation,
+                            reward=1.0
+                        )
                         previous_animation = current_animation
                         emotion_overlay = "HAPPY"
                         overlay_timer = overlay_duration
@@ -497,6 +507,11 @@ def main():
                         # Punish current action for currently observed emotion
                         bandit.update_reward(-1.0, context=observed_emotion, action=current_animation)
                         speech_ai.on_reward_received(-1.0, observed_emotion, current_animation)
+                        cat_mind.request_thought(
+                            emotion=observed_emotion,
+                            action=current_animation,
+                            reward=-1.0
+                        )
                         previous_animation = current_animation
                         emotion_overlay = "HURT"
                         overlay_timer = overlay_duration
@@ -748,6 +763,11 @@ def main():
                 # Reinforce contextual bandit with +1 reward
                 bandit.update_reward(1.0, context=observed_emotion, action=current_animation)
                 speech_ai.on_reward_received(1.0, observed_emotion, current_animation)
+                cat_mind.request_thought(
+                    emotion=observed_emotion,
+                    action=current_animation,
+                    reward=1.0
+                )
                 previous_animation = current_animation
                 emotion_overlay = "HAPPY"
                 overlay_timer = overlay_duration
@@ -762,6 +782,11 @@ def main():
                 # Penalize contextual bandit with -1 reward
                 bandit.update_reward(-1.0, context=observed_emotion, action=current_animation)
                 speech_ai.on_reward_received(-1.0, observed_emotion, current_animation)
+                cat_mind.request_thought(
+                    emotion=observed_emotion,
+                    action=current_animation,
+                    reward=-1.0
+                )
                 previous_animation = current_animation
                 emotion_overlay = "HURT"
                 overlay_timer = overlay_duration
@@ -785,6 +810,14 @@ def main():
                     emotion=observed_emotion,
                     action=chosen_action,
                     is_exploring=is_exploring
+                )
+                cat_mind.request_thought(
+                    emotion=observed_emotion,
+                    action=chosen_action,
+                    is_exploring=is_exploring,
+                    under_attack=fgsm_attack.active,
+                    defense_active=temporal_defense.active,
+                    defense_blocked=defense_blocked_attack
                 )
                 if chosen_action != current_animation:
                     current_animation = chosen_action
@@ -935,6 +968,63 @@ def main():
                     y=render_y,
                     scale_factor=1.0,
                 )
+
+            # Draw Cat Mind Thought Bubble (above pet head)
+            thought_text = cat_mind.get_current_thought()
+            if thought_text and cat_status in ("ACTIVE", "SPAWNING"):
+                # Render multi-line thought bubble if long
+                max_bubble_chars = 32
+                words = thought_text.split()
+                lines = []
+                curr_line = []
+                curr_len = 0
+                for w in words:
+                    if curr_len + len(w) + 1 <= max_bubble_chars:
+                        curr_line.append(w)
+                        curr_len += len(w) + 1
+                    else:
+                        if curr_line:
+                            lines.append(" ".join(curr_line))
+                        curr_line = [w]
+                        curr_len = len(w)
+                if curr_line:
+                    lines.append(" ".join(curr_line))
+
+                lines = lines[:2] # at most 2 lines
+                rendered_lines = [thought_font.render(ln, True, (15, 23, 42)) for ln in lines]
+                max_w = max(s.get_width() for s in rendered_lines) + 20
+                line_h = 16
+                bubble_h = len(rendered_lines) * line_h + 12
+                bubble_w = max(110, max_w)
+
+                bubble_cx = int(pet_x)
+                # Keep inside camera viewport
+                bubble_cx = max(cam_x + bubble_w // 2 + 10, min(cam_x + cam_w - bubble_w // 2 - 10, bubble_cx))
+                bubble_y = int(render_y - 85 - bubble_h)
+                bubble_rect = pygame.Rect(bubble_cx - bubble_w // 2, bubble_y, bubble_w, bubble_h)
+
+                # Bubble background with slight translucency
+                bubble_surf = pygame.Surface((bubble_w, bubble_h), pygame.SRCALPHA)
+                pygame.draw.rect(bubble_surf, (255, 255, 255, 235), (0, 0, 0 + bubble_w, 0 + bubble_h), border_radius=10)
+                pygame.draw.rect(bubble_surf, (148, 163, 184, 255), (0, 0, 0 + bubble_w, 0 + bubble_h), width=1, border_radius=10)
+                screen.blit(bubble_surf, (bubble_rect.x, bubble_rect.y))
+
+                # Little tail circles for thought bubble effect
+                c1_x = bubble_cx - 6
+                c1_y = bubble_y + bubble_h + 4
+                c2_x = bubble_cx - 12
+                c2_y = bubble_y + bubble_h + 10
+                pygame.draw.circle(screen, (255, 255, 255, 230), (c1_x, c1_y), 4)
+                pygame.draw.circle(screen, (148, 163, 184, 255), (c1_x, c1_y), 4, width=1)
+                pygame.draw.circle(screen, (255, 255, 255, 230), (c2_x, c2_y), 2)
+                pygame.draw.circle(screen, (148, 163, 184, 255), (c2_x, c2_y), 2, width=1)
+
+                # Text rendering
+                for i, r_line in enumerate(rendered_lines):
+                    tx = bubble_rect.x + (bubble_w - r_line.get_width()) // 2
+                    ty = bubble_rect.y + 6 + (i * line_h)
+                    screen.blit(r_line, (tx, ty))
+
         screen.set_clip(None)
 
         # HUD Information Overlay on Camera
