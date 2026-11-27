@@ -40,6 +40,7 @@ class FGSMAttack:
         self.min_epsilon = min_epsilon
         self.max_epsilon = max_epsilon
         self.epsilon_step = 0.01
+        self.attack_name = "FGSM"
 
         # State
         self.active: bool = False
@@ -304,7 +305,7 @@ class FGSMAttack:
         screen.blit(panel_surf, (badge_x, badge_y))
 
         # Title & Active Indicator
-        atk_label = hud_font.render("⚡ FGSM ADVERSARIAL ATTACK", True, (255, 180, 180))
+        atk_label = hud_font.render(f"⚡ {self.attack_name} ADVERSARIAL ATTACK", True, (255, 180, 180))
         screen.blit(atk_label, (badge_x + 8, badge_y + 5))
 
         # Interactive Epsilon Slider
@@ -383,3 +384,58 @@ class FGSMAttack:
                 self.total_confused_frames / max(1, self.total_attack_frames)
             ) if self.active else 0.0,
         }
+
+
+class PGDAttack(FGSMAttack):
+    """
+    Projected Gradient Descent (PGD) iterative adversarial attack.
+
+    Applies multiple small gradient-sign steps (alpha) starting from a random
+    perturbation within [-epsilon, +epsilon], projecting back onto the L-inf
+    epsilon-ball around the original frame after each step.
+    """
+
+    def __init__(
+        self,
+        epsilon: float = 0.06,
+        steps: int = 5,
+        alpha: Optional[float] = None,
+        min_epsilon: float = 0.01,
+        max_epsilon: float = 0.25,
+    ):
+        super().__init__(epsilon=epsilon, min_epsilon=min_epsilon, max_epsilon=max_epsilon)
+        self.attack_name = "PGD"
+        self.steps = steps
+        self.alpha = alpha  # defaults to epsilon / 3 if None
+
+    def apply(self, frame: np.ndarray) -> np.ndarray:
+        if not self.active:
+            return frame
+
+        eps_px = self.epsilon * 255.0
+        self._noise_refresh_counter += 1
+        need_refresh = (
+            self._cached_noise is None
+            or self._cached_shape != frame.shape
+            or self._noise_refresh_counter >= self._noise_refresh_interval
+        )
+
+        if need_refresh:
+            self._noise_refresh_counter = 0
+            step_px = (self.alpha * 255.0) if self.alpha is not None else (eps_px / 3.0)
+            orig = frame.astype(np.float32)
+            adv = orig + np.random.uniform(-eps_px, eps_px, size=orig.shape).astype(np.float32)
+            adv = np.clip(adv, 0, 255)
+
+            for _ in range(self.steps):
+                noise_unit = self._compute_fgsm_noise(adv.astype(np.uint8)).astype(np.float32)
+                adv = adv + step_px * np.sign(noise_unit)
+                delta = np.clip(adv - orig, -eps_px, eps_px)
+                adv = np.clip(orig + delta, 0, 255)
+
+            self._cached_noise = (adv - orig) / max(eps_px, 1e-6)
+            self._cached_shape = frame.shape
+
+        perturbed = np.clip(frame.astype(np.float32) + self._cached_noise * eps_px, 0, 255)
+        self.total_attack_frames += 1
+        return perturbed.astype(np.uint8)

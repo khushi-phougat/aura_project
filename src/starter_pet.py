@@ -38,7 +38,7 @@ import pygame
 
 # Import AURA components & configs
 import config
-from adversarial_attack import FGSMAttack
+from adversarial_attack import FGSMAttack, PGDAttack
 from brain_box import BrainBox
 from cat_speech_ai import CatSpeechAI
 from chat_box import ChatBox
@@ -407,7 +407,7 @@ def main():
     brain_box = BrainBox(screen_height=screen_h, screen_width=screen_w, x_offset=screen_w - 250)
 
     # Font setup
-    hud_font = pygame.font.SysFont("consolas", 12)
+    hud_font = pygame.font.SysFont("consolas", 12, bold=True)
     bottom_font = pygame.font.SysFont("consolas", 11, bold=True)
 
     # Pet Animator instance (180px smoothscale)
@@ -478,8 +478,10 @@ def main():
     # Face landmark cache for rendering
     face_landmarks = None
 
-    # FGSM Adversarial Attack & Temporal Defense modules
+    # FGSM / PGD Adversarial Attack & Temporal Defense modules
     fgsm_attack = FGSMAttack(epsilon=0.06)
+    pgd_attack = PGDAttack(epsilon=0.06, steps=5)
+    pgd_mode = False
     fgsm_hurt_cooldown = 0.0  # cooldown to avoid spamming hurt animation
     temporal_defense = TemporalSmoothingDefense(window_size=5)
 
@@ -496,7 +498,7 @@ def main():
     print("  👎 Thumbs Down: Punish cat (-1) for current action in this emotion")
     print("  [Space/Bksp]:   Manual keyboard reward/punish backup")
     print("  [H] Toggle Sidebar | [T] Toggle Chat Box")
-    print("  [F] Toggle FGSM Attack | [D] Toggle Temporal Defense")
+    print("  [F] Toggle Attack (FGSM/PGD) | [P] Switch FGSM/PGD | [D] Toggle Temporal Defense")
     print("  [+/-] Adjust Noise Level | Mouse: Drag Slider / Click Defense")
     print("  [R] Reset Bandit Policy | [E] Export Academic Robustness Report")
     print("=" * 65)
@@ -613,14 +615,37 @@ def main():
                         pet_spawned = False
                         brain_box.log_event("Cat Despawned (Key S)")
 
-                # FGSM Adversarial Attack Controls
+                # FGSM / PGD Adversarial Attack Controls
                 elif event.key == pygame.K_f:
-                    new_state = fgsm_attack.toggle()
+                    eps = fgsm_attack.epsilon
+                    if pgd_mode:
+                        if fgsm_attack.active:
+                            fgsm_attack.toggle()
+                        pgd_mode = False
+                        fgsm_attack = FGSMAttack(epsilon=eps)
+                        new_state = fgsm_attack.toggle()
+                    else:
+                        new_state = fgsm_attack.toggle()
                     state_str = "ENABLED" if new_state else "DISABLED"
                     brain_box.log_event(f"FGSM Attack {state_str} (ε={fgsm_attack.epsilon:.3f})")
                     chat_box.add_message("System", f"⚡ FGSM Attack {state_str}", "fearful" if new_state else "neutral")
                     if not new_state and cat_status == "ACTIVE":
-                        # Restore cat to normal state when attack is turned off
+                        pet.set_mood_tint((255, 255, 255))
+                elif event.key == pygame.K_p:
+                    eps = fgsm_attack.epsilon
+                    if not pgd_mode:
+                        if fgsm_attack.active:
+                            fgsm_attack.toggle()
+                        pgd_mode = True
+                        fgsm_attack = pgd_attack
+                        fgsm_attack.set_epsilon(eps)
+                        new_state = fgsm_attack.toggle()
+                    else:
+                        new_state = fgsm_attack.toggle()
+                    state_str = "ENABLED" if new_state else "DISABLED"
+                    brain_box.log_event(f"PGD Attack {state_str} (ε={fgsm_attack.epsilon:.3f})")
+                    chat_box.add_message("System", f"⚡ PGD Attack {state_str}", "fearful" if new_state else "neutral")
+                    if not new_state and cat_status == "ACTIVE":
                         pet.set_mood_tint((255, 255, 255))
                 elif event.key == pygame.K_d:
                     def_state = temporal_defense.toggle()
@@ -1114,24 +1139,21 @@ def main():
 
         # HUD Information Overlay on Camera
         fps = clock.get_fps()
-        fps_surf = hud_font.render(f"FPS: {fps:4.1f}", True, (34, 197, 94))
+        fps_surf = hud_font.render(f"FPS: {fps:4.1f}", True, (0, 0, 0))
         screen.blit(fps_surf, (cam_x + 12, cam_y + 12))
 
         # Face emotion HUD
-        e_hud_col = (34, 197, 94) if observed_emotion == "happy" else ((239, 68, 68) if observed_emotion in ("sad", "fearful") else (148, 163, 184))
-        face_hud = hud_font.render(f"Face: {observed_emotion.upper()} ({int(emotion_confidence*100)}%)", True, e_hud_col)
+        face_hud = hud_font.render(f"Face: {observed_emotion.upper()} ({int(emotion_confidence*100)}%)", True, (0, 0, 0))
         screen.blit(face_hud, (cam_x + 12, cam_y + 28))
 
-        g_color = (125, 211, 252) if detected_gesture != "NONE" else (148, 163, 184)
-        gest_hud = hud_font.render(f"Gesture: {detected_gesture}", True, g_color)
+        gest_hud = hud_font.render(f"Gesture: {detected_gesture}", True, (0, 0, 0))
         screen.blit(gest_hud, (cam_x + 12, cam_y + 44))
 
-        status_surf = hud_font.render(f"Cat: {cat_status} | Action: {current_animation.upper()}", True, (226, 232, 240))
+        status_surf = hud_font.render(f"Cat: {cat_status} | Action: {current_animation.upper()}", True, (0, 0, 0))
         screen.blit(status_surf, (cam_x + 12, cam_y + 60))
 
         if emotion_overlay != "NONE":
-            overlay_color = (250, 204, 21) if emotion_overlay == "HAPPY" else (239, 68, 68)
-            o_surf = hud_font.render(f"Reaction: {emotion_overlay} ({overlay_timer:3.1f}s)", True, overlay_color)
+            o_surf = hud_font.render(f"Reaction: {emotion_overlay} ({overlay_timer:3.1f}s)", True, (0, 0, 0))
             screen.blit(o_surf, (cam_x + 12, cam_y + 76))
 
         # FGSM Attack Overlay (red border, noise meter, confusion indicator, defense status)
