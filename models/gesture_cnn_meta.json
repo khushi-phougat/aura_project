@@ -7,5 +7,5 @@
     "whatareyoudoing"
   ],
   "img_size": 64,
-  "best_val_acc": 1.0
+  "best_val_acc": 0.9955156950672646
 }
