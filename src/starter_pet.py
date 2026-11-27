@@ -73,6 +73,24 @@ class HandTracker:
         self.use_solutions = hasattr(mp, "solutions") and hasattr(mp.solutions, "hands")
         self.recognizer = None
         self.detector = None
+        self.cnn_params = None
+        self.cnn_classes = None
+        self.cnn_img_size = 64
+
+        # Load self-trained Gesture CNN if available
+        cnn_weights = Path(__file__).parent.parent / "models" / "gesture_cnn.npz"
+        cnn_meta = Path(__file__).parent.parent / "models" / "gesture_cnn_meta.json"
+        if cnn_weights.exists() and cnn_meta.exists():
+            try:
+                import json
+                meta = json.loads(cnn_meta.read_text())
+                self.cnn_classes = meta["classes"]
+                self.cnn_img_size = int(meta.get("img_size", 64))
+                data = np.load(cnn_weights)
+                self.cnn_params = {k: data[k] for k in data.files}
+                print(f"Custom Gesture CNN loaded ({len(self.cnn_classes)} classes).")
+            except Exception as e:
+                print(f"Warning: could not load custom Gesture CNN: {e}")
         
         # Check gesture recognizer model first
         if gesture_model_path is None:
@@ -168,6 +186,56 @@ class HandTracker:
 
         return "NONE"
 
+    def _predict_cnn(self, rgb_image, landmarks):
+        """Run custom NumPy CNN on the cropped hand region."""
+        h, w, _ = rgb_image.shape
+        xs = [lm.x * w for lm in landmarks]
+        ys = [lm.y * h for lm in landmarks]
+        pad = 30
+        x1 = max(0, int(min(xs)) - pad)
+        y1 = max(0, int(min(ys)) - pad)
+        x2 = min(w, int(max(xs)) + pad)
+        y2 = min(h, int(max(ys)) + pad)
+        if x2 <= x1 or y2 <= y1:
+            return "NONE", 0.0
+
+        crop = rgb_image[y1:y2, x1:x2]
+        sz = self.cnn_img_size
+        resized = cv2.resize(crop, (sz, sz), interpolation=cv2.INTER_AREA)
+        x = (resized.astype(np.float32) / 255.0).transpose(2, 0, 1)[None, ...]
+
+        p = self.cnn_params
+        # Conv1 + ReLU + MaxPool2x2
+        x_pad = np.pad(x, ((0, 0), (0, 0), (1, 1), (1, 1)), mode="constant")
+        col1 = np.lib.stride_tricks.sliding_window_view(x_pad, (3, 3), axis=(2, 3)).transpose(0, 2, 3, 1, 4, 5).reshape(sz * sz, 27)
+        a1 = np.maximum(0, (col1 @ p["W1"].T + p["b1"]).reshape(1, sz, sz, 8).transpose(0, 3, 1, 2))
+        p1 = a1.reshape(1, 8, sz // 2, 2, sz // 2, 2).max(axis=(3, 5))
+
+        # Conv2 + ReLU + MaxPool2x2
+        s2 = sz // 2
+        p1_pad = np.pad(p1, ((0, 0), (0, 0), (1, 1), (1, 1)), mode="constant")
+        col2 = np.lib.stride_tricks.sliding_window_view(p1_pad, (3, 3), axis=(2, 3)).transpose(0, 2, 3, 1, 4, 5).reshape(s2 * s2, 72)
+        a2 = np.maximum(0, (col2 @ p["W2"].T + p["b2"]).reshape(1, s2, s2, 16).transpose(0, 3, 1, 2))
+        p2 = a2.reshape(1, 16, s2 // 2, 2, s2 // 2, 2).max(axis=(3, 5))
+
+        # Dense1 + ReLU + Dense2
+        a3 = np.maximum(0, p2.reshape(1, -1) @ p["W3"] + p["b3"])
+        logits = a3 @ p["W4"] + p["b4"]
+        shifted = logits - logits.max(axis=1, keepdims=True)
+        probs = np.exp(shifted) / np.exp(shifted).sum(axis=1, keepdims=True)
+        idx = int(probs.argmax(axis=1)[0])
+        conf = float(probs[0, idx])
+        label = self.cnn_classes[idx]
+
+        label_map = {
+            "open_palm": "OPEN_PALM",
+            "closed_fist": "FIST",
+            "thumbs_up": "THUMBS_UP",
+            "thumbs_down": "THUMBS_DOWN",
+            "whatareyoudoing": "WHATAREYOUDOING",
+        }
+        return label_map.get(label, label.upper()), conf
+
     def process(self, rgb_image):
         """Processes RGB image and returns (landmarks, gesture_name, score)."""
         rgb_cont = np.ascontiguousarray(rgb_image)
@@ -193,6 +261,12 @@ class HandTracker:
                     gesture_name = "THUMBS_DOWN"
                 elif category not in ("None", "Unrecognized"):
                     gesture_name = category.upper()
+
+            # Prefer self-trained CNN if loaded and landmarks are present
+            if self.cnn_params is not None and landmarks is not None:
+                cnn_name, cnn_score = self._predict_cnn(rgb_cont, landmarks)
+                if cnn_score >= 0.5:
+                    return landmarks, cnn_name, cnn_score
 
             # If gesture recognizer is unsure (e.g. None or low score), try heuristic on landmarks
             if gesture_name in ("NONE", "None") and landmarks is not None:
@@ -794,6 +868,17 @@ def main():
                 pet.set_mood_tint((255, 120, 120))
                 brain_box.last_input = "Thumb Down (Punish -1)"
                 brain_box.log_event(f"Punish (-1): {current_animation} on {observed_emotion}")
+
+        elif detected_gesture == "WHATAREYOUDOING" and not active_gesture_handled:
+            if cat_status == "ACTIVE" and emotion_overlay == "NONE":
+                active_gesture_handled = True
+                previous_animation = current_animation
+                emotion_overlay = "CONFUSED"
+                overlay_timer = overlay_duration
+                pet.set_animation("itch", restart=True)
+                pet.set_mood_tint((200, 180, 255))
+                brain_box.last_input = "What Are You Doing? (Confused)"
+                brain_box.log_event("Confused: Pet has no idea what is happening")
 
         # ----------------------------------------------------
         # AUTONOMOUS BANDIT DECISION CYCLE

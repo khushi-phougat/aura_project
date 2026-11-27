@@ -1,0 +1,11 @@
+{
+  "classes": [
+    "closed_fist",
+    "open_palm",
+    "thumbs_down",
+    "thumbs_up",
+    "whatareyoudoing"
+  ],
+  "img_size": 64,
+  "best_val_acc": 1.0
+}
