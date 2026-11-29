@@ -15,6 +15,9 @@ The system studies how live perception models (hand tracking, gesture recognitio
   - ✊ **Closed Fist**: Dismisses the pet (plays dead, then gracefully fades out).
   - 👍 **Thumbs Up**: Positive reinforcement (`+1` reward) triggering a happy celebration bounce.
   - 👎 **Thumbs Down**: Negative reinforcement (`-1` penalty) triggering a hurt reaction.
+  - 😕 **What Are You Doing (`whatareyoudoing`)**: Triggers a confused reaction (`itch` animation + purple tint).
+- **Custom Self-Trained Gesture CNN (`scripts/collect_gesture_data.py`, `scripts/train_gesture_cnn.py`)**:
+  - Auto-crops hand regions via MediaPipe `HandLandmarker`, collects 5-FPS labeled samples into `data/gestures/`, and trains a 2-layer NumPy CNN (`models/gesture_cnn.npz`).
 - **Facial Emotion Recognition (MediaPipe FaceLandmarker with Blendshapes)**:
   - Continuously monitors facial muscle blendshapes in real time, classifying affect into `happy`, `sad`, `fearful`, `neutral`, and `surprised`.
 
@@ -30,9 +33,9 @@ The system studies how live perception models (hand tracking, gesture recognitio
   - Structured on Mesa 3.x (`AuraPetAgent`) for agent lifecycle management and multi-agent extensibility.
 
 ### 3. Adversarial Robustness & Temporal Defense
-- **Real-Time FGSM Adversarial Injection (`src/adversarial_attack.py`)**:
-  - Injects live Fast Gradient Sign Method (FGSM) noise directly into camera frames before MediaPipe inference.
-  - Interactive $\epsilon$ noise level adjustment ($0.01$ to $0.25$).
+- **Real-Time FGSM & PGD Adversarial Injection (`src/adversarial_attack.py`)**:
+  - Injects live Fast Gradient Sign Method (`[F]`) or 5-step Projected Gradient Descent (`[P]`) noise directly into camera frames before gesture inference.
+  - Interactive $\epsilon$ noise level adjustment ($0.01$ to $0.25$) via `[+]` / `[-]` or the on-screen slider.
   - Viewport pulses red and pet displays confusion/hurt animations when perception fails under attack.
 - **Temporal Smoothing Consensus Defense (`src/temporal_defense.py`)**:
   - Implements a sliding-window consensus voting filter ($N = 5$) over recent frame predictions to reject transient adversarial flips.
@@ -63,7 +66,9 @@ aura_project/
 ├── models/                 # MediaPipe task models (gesture_recognizer, face_landmarker)
 ├── reports/                # Exported academic robustness evaluation reports
 ├── scripts/
-│   └── benchmark_rq4.py    # Latency, FPS, and perception benchmarks
+│   ├── benchmark_rq4.py    # Latency, FPS, and perception benchmarks
+│   ├── collect_gesture_data.py # Live webcam hand-crop gesture dataset collector
+│   └── train_gesture_cnn.py    # Pure NumPy 2-layer CNN trainer
 ├── src/
 │   ├── starter_pet.py      # Main application entry point & real-time loop
 │   ├── adversarial_attack.py# Real-time FGSM adversarial perturbation module

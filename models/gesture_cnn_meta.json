@@ -2,10 +2,16 @@
   "classes": [
     "closed_fist",
     "open_palm",
+    "point_back",
+    "point_down",
+    "point_front",
+    "point_left",
+    "point_right",
+    "point_up",
     "thumbs_down",
     "thumbs_up",
     "whatareyoudoing"
   ],
   "img_size": 64,
-  "best_val_acc": 0.9955156950672646
+  "best_val_acc": 0.9978354978354979
 }

@@ -14,6 +14,12 @@ Controls (hold key to record):
     D : thumbs_up
     F : thumbs_down
     G : whatareyoudoing
+    E : point_up
+    R : point_down
+    T : point_left
+    Y : point_right
+    U : point_front
+    V : point_back
     Q / ESC : Quit
 """
 
@@ -44,6 +50,12 @@ GESTURE_KEYS = {
     "d": "thumbs_up",
     "f": "thumbs_down",
     "g": "whatareyoudoing",
+    "e": "point_up",
+    "r": "point_down",
+    "t": "point_left",
+    "y": "point_right",
+    "u": "point_front",
+    "v": "point_back"
 }
 
 

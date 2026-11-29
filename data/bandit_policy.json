@@ -5,7 +5,7 @@
       "walk": 0.3,
       "run": 0.6,
       "jump_fall": 0.8,
-      "slide": 1.0
+      "slide": 0.3333333333333333
     },
     "sad": {
       "idle": 0.5,
@@ -24,7 +24,7 @@
     "fearful": {
       "idle": 0.8666666666666667,
       "walk": 0.3,
-      "run": 0.2,
+      "run": 0.0,
       "jump_fall": 0.1,
       "slide": 0.1
     },
@@ -32,8 +32,8 @@
       "idle": 0.15000000000000002,
       "walk": -0.7,
       "run": 0.03999999999999998,
-      "jump_fall": 0.16666666666666669,
-      "slide": 0.4625
+      "jump_fall": 0.1,
+      "slide": 0.25600000000000006
     }
   },
   "action_counts": {
@@ -42,7 +42,7 @@
       "walk": 1,
       "run": 2,
       "jump_fall": 2,
-      "slide": 3
+      "slide": 6
     },
     "sad": {
       "idle": 1,
@@ -61,7 +61,7 @@
     "fearful": {
       "idle": 3,
       "walk": 1,
-      "run": 0,
+      "run": 2,
       "jump_fall": 0,
       "slide": 0
     },
@@ -69,8 +69,8 @@
       "idle": 10,
       "walk": 5,
       "run": 5,
-      "jump_fall": 3,
-      "slide": 16
+      "jump_fall": 5,
+      "slide": 25
     }
   },
   "total_decisions": 13,

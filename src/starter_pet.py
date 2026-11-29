@@ -25,6 +25,7 @@ Features:
    - Left Sidebar (250px): Multimodal Chat Box.
    - Center Viewport: Camera feed with face bounding bracket, emotion tag, and pet sprite.
 """
+import math
 import os
 import sys
 import time
@@ -45,6 +46,7 @@ from chat_box import ChatBox
 from contextual_bandit import ContextualBandit
 from face_expression import FaceExpressionRecognizer
 from pet_animator import PetAnimator
+from witch_animator import WitchAnimator
 from temporal_defense import TemporalSmoothingDefense
 from cat_mind_llm import CatMindLLM
 
@@ -191,7 +193,7 @@ class HandTracker:
         h, w, _ = rgb_image.shape
         xs = [lm.x * w for lm in landmarks]
         ys = [lm.y * h for lm in landmarks]
-        pad = 30
+        pad = max(10, int(30 * w / 640))
         x1 = max(0, int(min(xs)) - pad)
         y1 = max(0, int(min(ys)) - pad)
         x2 = min(w, int(max(xs)) + pad)
@@ -233,6 +235,12 @@ class HandTracker:
             "thumbs_up": "THUMBS_UP",
             "thumbs_down": "THUMBS_DOWN",
             "whatareyoudoing": "WHATAREYOUDOING",
+            "point_left": "POINT_LEFT",
+            "point_right": "POINT_RIGHT",
+            "point_up": "POINT_UP",
+            "point_down": "POINT_DOWN",
+            "point_front": "POINT_FRONT",
+            "point_back": "POINT_BACK",
         }
         return label_map.get(label, label.upper()), conf
 
@@ -265,8 +273,9 @@ class HandTracker:
             # Prefer self-trained CNN if loaded and landmarks are present
             if self.cnn_params is not None and landmarks is not None:
                 cnn_name, cnn_score = self._predict_cnn(rgb_cont, landmarks)
-                if cnn_score >= 0.5:
+                if cnn_score >= 0.45:
                     return landmarks, cnn_name, cnn_score
+                return landmarks, "NONE", cnn_score
 
             # If gesture recognizer is unsure (e.g. None or low score), try heuristic on landmarks
             if gesture_name in ("NONE", "None") and landmarks is not None:
@@ -410,8 +419,20 @@ def main():
     hud_font = pygame.font.SysFont("consolas", 12, bold=True)
     bottom_font = pygame.font.SysFont("consolas", 11, bold=True)
 
-    # Pet Animator instance (180px smoothscale)
+    # Pet Animator instances: Cat (autonomous bandit) + Witch (spatial awareness)
     pet = PetAnimator(target_size=(180, 180))
+    witch_dir = Path(__file__).parent.parent / "assets" / "witch"
+    witch = WitchAnimator(assets_dir=witch_dir, target_size=(230, 230)) if witch_dir.exists() else None
+    is_witch = witch is not None
+
+    # Spatial awareness state for Witch
+    witch_x = float(cam_x + int(cam_w * 0.65))
+    witch_y = float(cam_y + int(cam_h * 0.72))
+    witch_vx = 0.0
+    witch_vy = 0.0
+    witch_jumping = False
+    witch_jump_vy = 0.0
+    witch_jump_offset = 0.0
 
     # Initialize Autonomous Contextual Bandit
     bandit = ContextualBandit(
@@ -602,14 +623,21 @@ def main():
                         pet_spawned = True
                         cat_alpha = 255.0
                         spawn_anim_progress = 0.0
-                        spawn_start_x = float(cam_x + cam_w // 2)
+                        spawn_start_x = float(cam_x + int(cam_w * 0.35))
                         spawn_start_y = float(cam_y + cam_h + 100)
                         target_x = spawn_start_x
                         target_y = ground_y
                         pet_x, pet_y = spawn_start_x, spawn_start_y
+                        witch_x = float(cam_x + int(cam_w * 0.65))
+                        witch_y = ground_y
+                        witch_vx, witch_vy = 0.0, 0.0
+                        witch_jumping = False
+                        witch_jump_offset = 0.0
+                        if witch is not None:
+                            witch.set_animation("idle-down", restart=True)
                         current_animation = "jump"
                         pet.set_animation("jump", restart=True)
-                        brain_box.log_event("Cat Spawned (Key S)")
+                        brain_box.log_event("Cat & Witch Spawned (Key S)")
                     else:
                         cat_status = "HIDDEN"
                         pet_spawned = False
@@ -659,8 +687,21 @@ def main():
                 elif event.key == pygame.K_e:
                     report_file = temporal_defense.export_benchmark_report(epsilon=fgsm_attack.epsilon)
                     report_name = Path(report_file).name
-                    brain_box.log_event("Robustness Report Exported!")
-                    chat_box.add_message("System", f"📄 Saved {report_name}", "happy")
+                    brain_box.log_event("Exporting full report + graphs...")
+                    chat_box.add_message("System", f"📄 Saved {report_name} & generating full_evaluation_report.md + graphs...", "happy")
+
+                    def _run_full_report():
+                        import subprocess
+                        script_path = Path(__file__).resolve().parent.parent / "scripts" / "generate_full_report.py"
+                        try:
+                            subprocess.run([sys.executable, str(script_path)], check=True)
+                            brain_box.log_event("Full Report + Graphs Ready!")
+                            chat_box.add_message("System", "📊 Full report & graphs saved to reports/full_evaluation_report.md", "happy")
+                        except Exception as exc:
+                            brain_box.log_event(f"Full report error: {exc}")
+
+                    import threading
+                    threading.Thread(target=_run_full_report, daemon=True).start()
                 elif event.key in (pygame.K_EQUALS, pygame.K_PLUS, pygame.K_KP_PLUS):
                     if fgsm_attack.active:
                         fgsm_attack.adjust_epsilon(0.01)
@@ -705,13 +746,18 @@ def main():
             fgsm_attack.last_clean_gesture = clean_gesture
             fgsm_attack.last_clean_score = clean_score
 
-            # Perturb frame with adversarial FGSM noise
+            # Perturb frame with adversarial FGSM/PGD noise
             rgb_small = fgsm_attack.apply(rgb_small)
+            if temporal_defense.active:
+                rgb_small = temporal_defense.denoise_frame(rgb_small, method="median", ksize=3)
             # Also apply visible noise to display frame so user can see the perturbation
             frame = fgsm_attack.apply(frame)
+            if temporal_defense.active:
+                frame = temporal_defense.denoise_frame(frame, method="median", ksize=3)
 
         # A. Hand Gesture Tracking (for summon / dismiss / reward / punish) on the perturbed input
         lm, raw_gesture, g_score = tracker.process(rgb_small)
+
         if lm and config.SHOW_LANDMARKS:
             tracker.draw_landmarks(frame, lm)
 
@@ -802,6 +848,95 @@ def main():
         if active_gesture == "NONE" and gesture_streak >= 3:
             active_gesture_handled = False
 
+        # Spatial awareness for Witch: CNN pointing gestures -> 8-way walk/run; face -> idle direction
+        if witch is not None and cat_status == "ACTIVE" and emotion_overlay == "NONE":
+            # Determine face direction from MediaPipe face landmarks (nose tip vs. face center)
+            face_dir = "down"  # default: facing front/camera
+            if face_landmarks is not None:
+                nose = face_landmarks[1]       # nose tip
+                left_ear = face_landmarks[234]  # left face edge
+                right_ear = face_landmarks[454] # right face edge
+                face_cx = (left_ear.x + right_ear.x) / 2.0
+                face_cy = (face_landmarks[10].y + face_landmarks[152].y) / 2.0  # forehead to chin mid
+                fdx = nose.x - face_cx
+                fdy = nose.y - face_cy
+                if fdx < -0.025:
+                    face_dir = "right"   # webcam mirrored: nose left of center = looking right
+                elif fdx > 0.025:
+                    face_dir = "left"
+                if fdy < -0.03:
+                    face_dir = "up"
+
+            # Map CNN pointing gestures to witch movement
+            point_map = {
+                "POINT_LEFT": ("left", "walk-left"),
+                "POINT_RIGHT": ("right", "walk-right"),
+                "POINT_UP": ("up", "run-up"),
+                "POINT_DOWN": ("down", "walk-down"),
+                "POINT_FRONT": ("down", "walk-down"),
+                "POINT_BACK": ("up", "walk-up"),
+            }
+
+            if detected_gesture in point_map:
+                move_dir, anim_key = point_map[detected_gesture]
+                witch_vx, witch_vy = 0.0, 0.0
+                speed = 180.0
+
+                if detected_gesture == "POINT_UP" and not witch_jumping:
+                    witch_jumping = True
+                    witch_jump_vy = -380.0
+                    witch.set_animation("run-up", restart=True)
+                elif detected_gesture != "POINT_UP":
+                    if move_dir == "left":
+                        witch_vx = -speed
+                    elif move_dir == "right":
+                        witch_vx = speed
+                    elif move_dir == "down":
+                        witch_vy = speed
+                    elif move_dir == "up":
+                        witch_vy = -speed
+                    witch.set_animation(anim_key)
+            elif detected_gesture in ("NONE", "OPEN_PALM", "FIST", "THUMBS_UP", "THUMBS_DOWN", "WHATAREYOUDOING"):
+                # No pointing — stop moving, face the direction of user's face
+                if witch_vx != 0.0 or witch_vy != 0.0:
+                    witch_vx, witch_vy = 0.0, 0.0
+                if not witch_jumping:
+                    witch.set_animation(f"idle-{face_dir}")
+
+            # Apply jump physics
+            if witch_jumping:
+                witch_jump_offset += witch_jump_vy * dt
+                witch_jump_vy += 900.0 * dt
+                if witch_jump_offset >= 0.0:
+                    witch_jump_offset = 0.0
+                    witch_jumping = False
+                    witch_jump_vy = 0.0
+                    witch.set_animation(f"idle-{face_dir}")
+
+            # Apply spatial movement until hitting right-half screen bounds, then return to idle
+            if witch_vx != 0.0 or witch_vy != 0.0:
+                witch_x += witch_vx * dt
+                witch_y += witch_vy * dt
+                margin = 65
+                witch_min_x = float(cam_x + cam_w // 2 + 50)
+                witch_max_x = float(cam_x + cam_w - margin)
+                hit_edge = False
+                if witch_x <= witch_min_x:
+                    witch_x = witch_min_x
+                    hit_edge = True
+                elif witch_x >= witch_max_x:
+                    witch_x = witch_max_x
+                    hit_edge = True
+                if witch_y <= cam_y + margin:
+                    witch_y = float(cam_y + margin)
+                    hit_edge = True
+                elif witch_y >= cam_y + cam_h - margin:
+                    witch_y = float(cam_y + cam_h - margin)
+                    hit_edge = True
+                if hit_edge:
+                    witch_vx, witch_vy = 0.0, 0.0
+                    witch.set_animation(f"idle-{face_dir}")
+
         # ----------------------------------------------------
         # GESTURE ACTIONS & STATE MACHINE
         # 1. OPEN_PALM: Summon / Spawn cat
@@ -840,6 +975,13 @@ def main():
                     current_animation = "run"
 
                 pet_x, pet_y = spawn_start_x, spawn_start_y
+                witch_x = float(cam_x + int(cam_w * 0.65))
+                witch_y = ground_y
+                witch_vx, witch_vy = 0.0, 0.0
+                witch_jumping = False
+                witch_jump_offset = 0.0
+                if witch is not None:
+                    witch.set_animation("idle-down", restart=True)
                 pet.set_animation(current_animation, restart=True)
                 pet.set_mood_tint((255, 255, 255))
                 brain_box.last_input = "Palm: Summon Cat"
@@ -962,15 +1104,15 @@ def main():
             render_y = pet_y
 
         elif cat_status == "ACTIVE":
-            # Natural horizontal patrolling only when active without emotion overlay
+            # Natural horizontal patrolling for Cat only when active without emotion overlay
             if current_animation in ("walk", "run", "slide") and emotion_overlay == "NONE":
                 speed = 120.0 if current_animation == "run" else (90.0 if current_animation == "slide" else 65.0)
                 dx = patrol_direction * speed * dt
                 pet_x += dx
 
-            # Bounds clamping
+            # Bounds clamping for Cat (left half of camera viewport)
             min_x = cam_x + 90.0
-            max_x = cam_x + cam_w - 90.0
+            max_x = (cam_x + cam_w / 2.0 - 50.0) if witch is not None else (cam_x + cam_w - 90.0)
             if pet_x <= min_x:
                 pet_x = min_x
                 patrol_direction = 1.0
@@ -1020,6 +1162,8 @@ def main():
         # Update Pet Animator frames
         pet.facing_right = (patrol_direction > 0)
         pet.update(dt=dt, dx=dx)
+        if witch is not None:
+            witch.update(dt=dt, dx=witch_vx * dt)
 
         # Animation state flags
         PLAY_ONCE_ANIMS = {"dead"}
@@ -1078,6 +1222,22 @@ def main():
                     y=render_y,
                     scale_factor=1.0,
                 )
+            if witch is not None:
+                witch_render_y = witch_y + witch_jump_offset
+                if cat_alpha < 250:
+                    w_frame = witch.get_current_frame()
+                    if w_frame is not None:
+                        wf = w_frame.copy()
+                        wf.set_alpha(int(cat_alpha))
+                        ww, wh = witch.target_size
+                        screen.blit(wf, (int(witch_x - ww / 2), int(witch_render_y - wh / 2)))
+                else:
+                    witch.draw(
+                        surface=screen,
+                        x=witch_x,
+                        y=witch_render_y,
+                        scale_factor=1.0,
+                    )
 
             # Draw Cat Mind Thought Bubble (above pet head)
             thought_text = cat_mind.get_current_thought()

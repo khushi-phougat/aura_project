@@ -66,6 +66,20 @@ class TemporalSmoothingDefense:
             self.history.clear()
             self.last_blocked = False
 
+    def denoise_frame(self, frame, method: str = "median", ksize: int = 3):
+        """
+        Input-level spatial denoising to suppress high-frequency adversarial noise
+        (e.g., FGSM/PGD) before gesture inference.
+        """
+        if not self.active or frame is None:
+            return frame
+        import cv2
+        if method == "gaussian":
+            return cv2.GaussianBlur(frame, (ksize, ksize), 0)
+        if method == "bilateral":
+            return cv2.bilateralFilter(frame, d=5, sigmaColor=50, sigmaSpace=50)
+        return cv2.medianBlur(frame, ksize)
+
     def reset_stats(self):
         """Reset comparative benchmarking stats."""
         self.attack_only_total = 0

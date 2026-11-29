@@ -1,46 +1,58 @@
 """
-FGSM Adversarial Attack Module for AURA.
+Real Adversarial Attacks (FGSM & PGD) for AURA PyTorch Gesture CNN.
 
-Implements a toggleable Fast Gradient Sign Method (FGSM) perturbation that injects
-adversarial noise into the camera feed before it reaches MediaPipe gesture recognition.
+Implements:
+1. FGSM (Goodfellow et al., 2015, "Explaining and Harnessing Adversarial Examples"):
+   Computes exact input-pixel gradients of the cross-entropy loss via
+   backpropagation and perturbs the image by epsilon * sign(grad_x).
+2. PGD (Madry et al., 2018, "Towards Deep Learning Models Resistant to Adversarial Attacks"):
+   Starts from a random perturbation within [-epsilon, +epsilon], takes
+   multiple smaller steps of size alpha, and projects back onto the L-inf
+   epsilon-ball around the original image after each step.
 
-The attack works by:
-1. Computing a pseudo-gradient direction from the current frame (approximated via
-   Sobel edge magnitudes oriented toward high-frequency features that confuse
-   hand landmark detection).
-2. Applying sign(gradient) * epsilon perturbation to the RGB pixel values.
-3. Tracking whether the attack "succeeds" (gesture recognition returns NONE or
-   flips to an unexpected gesture when a hand is visible).
-
-Controls:
-- [F] key toggles FGSM attack on/off
-- [+]/[-] keys adjust epsilon noise level (0.01 to 0.25)
-
-Display:
-- Red pulsing border on camera feed when attack is active
-- Noise level (epsilon) shown in HUD overlay
-- "CONFUSED" indicator when gesture recognition fails under attack
-- Cat plays hurt animation when attack successfully breaks recognition
+Runs on CPU (no CUDA assumptions) and preserves the existing FGSMAttack /
+PGDAttack API for the AURA HUD.
 """
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple, Union
+
 import cv2
 import numpy as np
-from typing import Tuple, Optional
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
 
 
 class FGSMAttack:
     """
     Fast Gradient Sign Method adversarial noise generator for camera feed.
 
-    Perturbs the input frame to fool MediaPipe's gesture recognizer by injecting
+    Perturbs the input frame to fool Pytorch CNN gesture recognizer by injecting
     structured noise along high-gradient image directions.
     """
 
-    def __init__(self, epsilon: float = 0.06, min_epsilon: float = 0.01, max_epsilon: float = 0.25):
+    def __init__(
+        self,
+        epsilon: float = 0.06,
+        min_epsilon: float = 0.01,
+        max_epsilon: float = 0.25,
+        model: Optional[nn.Module] = None,
+        model_path: Optional[Union[str, Path]] = None,
+        img_size: int = 64,
+    ):
         self.epsilon = epsilon
         self.min_epsilon = min_epsilon
         self.max_epsilon = max_epsilon
         self.epsilon_step = 0.01
         self.attack_name = "FGSM"
+        self.img_size = img_size
+        self.device = torch.device("cpu")
+
+        self.model: Optional[nn.Module] = None
+        if model is not None:
+            self.model = model.to(self.device).eval()
+        elif model_path is not None:
+            self.load_model(model_path)
 
         # State
         self.active: bool = False
@@ -136,82 +148,74 @@ class FGSMAttack:
 
         return False
 
-    def _compute_fgsm_noise(self, frame: np.ndarray) -> np.ndarray:
+    def load_model(self, model_path: Union[str, Path]) -> bool:
+        """Load a PyTorch CNN checkpoint on CPU. Returns True if loaded."""
+        p = Path(model_path)
+        if not p.exists():
+            print(f"Warning: Adversarial target model not found at {p}")
+            return False
+        try:
+            loaded = torch.load(str(p), map_location=self.device, weights_only=False)
+            if isinstance(loaded, nn.Module):
+                self.model = loaded.to(self.device).eval()
+                return True
+            print(f"Warning: {p} is a state_dict; pass `model` instance to FGSMAttack.")
+            return False
+        except Exception as e:
+            print(f"Warning: Failed to load model from {p}: {e}")
+            return False
+
+    def _frame_to_tensor(self, frame: np.ndarray) -> torch.Tensor:
+        """Convert uint8 HxWx3 numpy frame to (1, 3, img_size, img_size) float32 tensor in [0, 1]."""
+        resized = cv2.resize(frame, (self.img_size, self.img_size), interpolation=cv2.INTER_AREA)
+        arr = resized.astype(np.float32) / 255.0
+        return torch.from_numpy(arr).permute(2, 0, 1).unsqueeze(0).to(self.device)
+
+    def _fgsm_tensor(
+        self,
+        x: torch.Tensor,
+        y: Optional[torch.Tensor] = None,
+        epsilon: Optional[float] = None,
+    ) -> torch.Tensor:
         """
-        Compute FGSM-style adversarial perturbation.
-
-        Uses Sobel gradients as a proxy for the loss gradient w.r.t. input pixels.
-        The sign of the gradient is used to create structured noise that disrupts
-        the high-frequency edge features MediaPipe relies on for hand landmark detection.
+        Real FGSM attack (Goodfellow et al., 2015).
+        Computes cross-entropy loss w.r.t. input pixels and returns x_adv in [0, 1].
         """
-        # Convert to grayscale for gradient computation
-        if frame.ndim == 3:
-            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.float32)
-        else:
-            gray = frame.astype(np.float32)
+        eps = self.epsilon if epsilon is None else epsilon
+        self.model.eval()
+        with torch.enable_grad():
+            x_in = x.detach().clone().to(self.device).requires_grad_(True)
+            logits = self.model(x_in)
+            target = logits.argmax(dim=1) if y is None else y.to(self.device)
+            loss = F.cross_entropy(logits, target)
+            self.model.zero_grad(set_to_none=True)
+            loss.backward()
+            grad_sign = x_in.grad.detach().sign()
+            x_adv = torch.clamp(x_in.detach() + eps * grad_sign, 0.0, 1.0)
+        return x_adv
 
-        # Sobel gradients in x and y
-        grad_x = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
-        grad_y = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
-
-        # Combined gradient magnitude and sign
-        gradient = grad_x + grad_y
-
-        # FGSM: sign of gradient
-        sign_grad = np.sign(gradient)
-
-        # Expand to 3 channels and apply epsilon
-        if frame.ndim == 3:
-            sign_grad_3ch = np.stack([sign_grad] * 3, axis=-1)
-        else:
-            sign_grad_3ch = sign_grad
-
-        # Add high-frequency random perturbation to increase attack effectiveness
-        # This mimics the adversarial patch approach - targeted noise in hand-region
-        # frequency bands that confuse landmark detection
-        rng_noise = np.random.uniform(-1.0, 1.0, sign_grad_3ch.shape).astype(np.float32)
-
-        # Blend structured gradient noise with random noise (70/30 split)
-        combined_noise = 0.7 * sign_grad_3ch + 0.3 * rng_noise
-
-        # Normalize to [-1, 1] range
-        max_val = np.abs(combined_noise).max()
-        if max_val > 0:
-            combined_noise = combined_noise / max_val
-
-        return combined_noise
-
-    def apply(self, frame: np.ndarray) -> np.ndarray:
+    def apply(self, frame: np.ndarray, label: Optional[int] = None) -> np.ndarray:
         """
-        Apply FGSM adversarial perturbation to the camera frame.
-
-        Returns the perturbed frame (same dtype as input).
-        Does nothing if attack is not active.
+        Apply real FGSM perturbation to a uint8 numpy frame.
+        Falls back to returning `frame` unchanged if no PyTorch CNN is loaded.
         """
-        if not self.active:
+        if not self.active or self.model is None:
             return frame
 
         self.total_attack_frames += 1
         self._pulse_phase += 0.15
 
-        # Refresh noise periodically for variation (not every frame for perf)
-        self._noise_refresh_counter += 1
-        if (self._cached_noise is None
-                or self._cached_shape != frame.shape
-                or self._noise_refresh_counter >= self._noise_refresh_interval):
-            self._cached_noise = self._compute_fgsm_noise(frame)
-            self._cached_shape = frame.shape
-            self._noise_refresh_counter = 0
+        x = self._frame_to_tensor(frame)
+        y = None if label is None else torch.tensor([label], dtype=torch.long, device=self.device)
+        x_adv = self._fgsm_tensor(x, y=y, epsilon=self.epsilon)
 
-        # Apply perturbation: x_adv = x + epsilon * sign(grad)
-        perturbation = self._cached_noise * (self.epsilon * 255.0)
-
-        # Convert to float, apply, clip, convert back
-        frame_f = frame.astype(np.float32)
-        adversarial = frame_f + perturbation
-        adversarial = np.clip(adversarial, 0, 255).astype(np.uint8)
-
-        return adversarial
+        adv_small = (x_adv.squeeze(0).permute(1, 2, 0).cpu().numpy() * 255.0).clip(0, 255).astype(np.uint8)
+        if frame.shape[:2] != (self.img_size, self.img_size):
+            orig_small = cv2.resize(frame, (self.img_size, self.img_size), interpolation=cv2.INTER_AREA).astype(np.float32)
+            delta_small = adv_small.astype(np.float32) - orig_small
+            delta_full = cv2.resize(delta_small, (frame.shape[1], frame.shape[0]), interpolation=cv2.INTER_LINEAR)
+            return np.clip(frame.astype(np.float32) + delta_full, 0, 255).astype(np.uint8)
+        return adv_small
 
     def evaluate_attack(self, gesture_before: str, gesture_after: str,
                         hand_detected: bool) -> bool:
@@ -388,54 +392,148 @@ class FGSMAttack:
 
 class PGDAttack(FGSMAttack):
     """
-    Projected Gradient Descent (PGD) iterative adversarial attack.
+    Real Projected Gradient Descent (PGD) adversarial attack (Madry et al., 2018).
 
-    Applies multiple small gradient-sign steps (alpha) starting from a random
-    perturbation within [-epsilon, +epsilon], projecting back onto the L-inf
-    epsilon-ball around the original frame after each step.
+    Starts from a random perturbation within [-epsilon, +epsilon], takes `steps`
+    gradient-sign steps of size `alpha` (default epsilon / 3), and projects back
+    onto the L-inf epsilon-ball around the original image after each step.
     """
 
     def __init__(
         self,
         epsilon: float = 0.06,
-        steps: int = 5,
+        steps: int = 7,
         alpha: Optional[float] = None,
         min_epsilon: float = 0.01,
         max_epsilon: float = 0.25,
+        model: Optional[nn.Module] = None,
+        model_path: Optional[Union[str, Path]] = None,
+        img_size: int = 64,
     ):
-        super().__init__(epsilon=epsilon, min_epsilon=min_epsilon, max_epsilon=max_epsilon)
+        super().__init__(
+            epsilon=epsilon,
+            min_epsilon=min_epsilon,
+            max_epsilon=max_epsilon,
+            model=model,
+            model_path=model_path,
+            img_size=img_size,
+        )
         self.attack_name = "PGD"
         self.steps = steps
         self.alpha = alpha  # defaults to epsilon / 3 if None
 
-    def apply(self, frame: np.ndarray) -> np.ndarray:
-        if not self.active:
+    def _pgd_tensor(
+        self,
+        x: torch.Tensor,
+        y: Optional[torch.Tensor] = None,
+        epsilon: Optional[float] = None,
+    ) -> torch.Tensor:
+        """
+        Real PGD attack (Madry et al., 2018) on a [0, 1] tensor.
+        """
+        eps = self.epsilon if epsilon is None else epsilon
+        step_size = (eps / 3.0) if self.alpha is None else self.alpha
+        self.model.eval()
+
+        x_orig = x.detach().to(self.device)
+        # Random start within L-inf epsilon-ball
+        x_adv = x_orig + torch.empty_like(x_orig).uniform_(-eps, eps)
+        x_adv = torch.clamp(x_adv, 0.0, 1.0)
+
+        with torch.enable_grad():
+            for _ in range(self.steps):
+                x_in = x_adv.detach().requires_grad_(True)
+                logits = self.model(x_in)
+                target = logits.argmax(dim=1) if y is None else y.to(self.device)
+                loss = F.cross_entropy(logits, target)
+                self.model.zero_grad(set_to_none=True)
+                loss.backward()
+
+                x_adv = x_in.detach() + step_size * x_in.grad.detach().sign()
+                # Project back onto L-inf epsilon-ball around x_orig
+                delta = torch.clamp(x_adv - x_orig, -eps, eps)
+                x_adv = torch.clamp(x_orig + delta, 0.0, 1.0)
+
+        return x_adv
+
+    def apply(self, frame: np.ndarray, label: Optional[int] = None) -> np.ndarray:
+        """
+        Apply real PGD perturbation to a uint8 numpy frame.
+        Falls back to returning `frame` unchanged if no PyTorch CNN is loaded.
+        """
+        if not self.active or self.model is None:
             return frame
 
-        eps_px = self.epsilon * 255.0
-        self._noise_refresh_counter += 1
-        need_refresh = (
-            self._cached_noise is None
-            or self._cached_shape != frame.shape
-            or self._noise_refresh_counter >= self._noise_refresh_interval
-        )
+        x = self._frame_to_tensor(frame)
+        y = None if label is None else torch.tensor([label], dtype=torch.long, device=self.device)
+        x_adv = self._pgd_tensor(x, y=y, epsilon=self.epsilon)
 
-        if need_refresh:
-            self._noise_refresh_counter = 0
-            step_px = (self.alpha * 255.0) if self.alpha is not None else (eps_px / 3.0)
-            orig = frame.astype(np.float32)
-            adv = orig + np.random.uniform(-eps_px, eps_px, size=orig.shape).astype(np.float32)
-            adv = np.clip(adv, 0, 255)
+        adv_small = (x_adv.squeeze(0).permute(1, 2, 0).cpu().numpy() * 255.0).clip(0, 255).astype(np.uint8)
+        if frame.shape[:2] != (self.img_size, self.img_size):
+            orig_small = cv2.resize(frame, (self.img_size, self.img_size), interpolation=cv2.INTER_AREA).astype(np.float32)
+            delta_small = adv_small.astype(np.float32) - orig_small
+            delta_full = cv2.resize(delta_small, (frame.shape[1], frame.shape[0]), interpolation=cv2.INTER_LINEAR)
+            out = np.clip(frame.astype(np.float32) + delta_full, 0, 255).astype(np.uint8)
+        else:
+            out = adv_small
 
-            for _ in range(self.steps):
-                noise_unit = self._compute_fgsm_noise(adv.astype(np.uint8)).astype(np.float32)
-                adv = adv + step_px * np.sign(noise_unit)
-                delta = np.clip(adv - orig, -eps_px, eps_px)
-                adv = np.clip(orig + delta, 0, 255)
-
-            self._cached_noise = (adv - orig) / max(eps_px, 1e-6)
-            self._cached_shape = frame.shape
-
-        perturbed = np.clip(frame.astype(np.float32) + self._cached_noise * eps_px, 0, 255)
         self.total_attack_frames += 1
-        return perturbed.astype(np.uint8)
+        return out
+
+
+def evaluate_rq1(
+    model: nn.Module,
+    images: torch.Tensor,
+    labels: torch.Tensor,
+    epsilons: Optional[List[float]] = None,
+    pgd_steps: int = 7,
+) -> Dict[str, Union[float, Dict[float, float]]]:
+    """
+    RQ1 Evaluation Helper (CPU-friendly):
+    Computes clean accuracy, FGSM accuracy, and PGD accuracy across epsilons.
+
+    Args:
+        model: Trained PyTorch CNN.
+        images: Float32 tensor (N, 3, H, W) in [0, 1].
+        labels: Int64 tensor (N,).
+        epsilons: List of epsilon values to evaluate.
+        pgd_steps: Number of PGD steps.
+
+    Returns:
+        {
+            "clean": float,
+            "fgsm": {eps: accuracy, ...},
+            "pgd": {eps: accuracy, ...},
+        }
+    """
+    if epsilons is None:
+        epsilons = [0.01, 0.03, 0.05, 0.1, 0.15, 0.2, 0.25]
+
+    device = torch.device("cpu")
+    model = model.to(device).eval()
+    images = images.to(device)
+    labels = labels.to(device)
+
+    with torch.no_grad():
+        clean_acc = float((model(images).argmax(dim=1) == labels).float().mean().item())
+
+    fgsm_attacker = FGSMAttack(model=model)
+    pgd_attacker = PGDAttack(model=model, steps=pgd_steps)
+
+    fgsm_results: Dict[float, float] = {}
+    pgd_results: Dict[float, float] = {}
+
+    for eps in epsilons:
+        x_fgsm = fgsm_attacker._fgsm_tensor(images, y=labels, epsilon=eps)
+        with torch.no_grad():
+            fgsm_results[eps] = float((model(x_fgsm).argmax(dim=1) == labels).float().mean().item())
+
+        x_pgd = pgd_attacker._pgd_tensor(images, y=labels, epsilon=eps)
+        with torch.no_grad():
+            pgd_results[eps] = float((model(x_pgd).argmax(dim=1) == labels).float().mean().item())
+
+    return {
+        "clean": clean_acc,
+        "fgsm": fgsm_results,
+        "pgd": pgd_results,
+    }
