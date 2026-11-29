@@ -319,6 +319,66 @@ class HandTracker:
         t.join(timeout=0.3)
 
 
+def draw_thought_bubble(
+    surface: pygame.Surface,
+    font: pygame.font.Font,
+    text: str,
+    anchor_x: float,
+    anchor_y: float,
+    cam_x: int,
+    cam_w: int,
+    bg_color: tuple = (255, 255, 255, 235),
+    border_color: tuple = (148, 163, 184, 255),
+    tail_dir: int = -1,
+    max_chars: int = 28,
+    y_offset: int = 85,
+):
+    """Draw a circular/oval thought bubble with trailing dots above a companion."""
+    if not text:
+        return
+    words = text.split()
+    lines, curr_line, curr_len = [], [], 0
+    for w in words:
+        if curr_len + len(w) + 1 <= max_chars:
+            curr_line.append(w)
+            curr_len += len(w) + 1
+        else:
+            if curr_line:
+                lines.append(" ".join(curr_line))
+            curr_line = [w]
+            curr_len = len(w)
+    if curr_line:
+        lines.append(" ".join(curr_line))
+    lines = lines[:2]
+
+    rendered = [font.render(ln, True, (15, 23, 42)) for ln in lines]
+    line_h = 16
+    bubble_w = max(130, max(s.get_width() for s in rendered) + 42)
+    bubble_h = len(rendered) * line_h + 26
+
+    bubble_cx = max(cam_x + bubble_w // 2 + 10, min(cam_x + cam_w - bubble_w // 2 - 10, int(anchor_x)))
+    bubble_y = int(anchor_y - y_offset - bubble_h)
+    bubble_x = bubble_cx - bubble_w // 2
+
+    bubble_surf = pygame.Surface((bubble_w, bubble_h), pygame.SRCALPHA)
+    pygame.draw.ellipse(bubble_surf, bg_color, (0, 0, bubble_w, bubble_h))
+    pygame.draw.ellipse(bubble_surf, border_color, (0, 0, bubble_w, bubble_h), width=2)
+    surface.blit(bubble_surf, (bubble_x, bubble_y))
+
+    c1 = (bubble_cx + 6 * tail_dir, bubble_y + bubble_h + 4)
+    c2 = (bubble_cx + 12 * tail_dir, bubble_y + bubble_h + 10)
+    pygame.draw.circle(surface, bg_color, c1, 5)
+    pygame.draw.circle(surface, border_color, c1, 5, width=1)
+    pygame.draw.circle(surface, bg_color, c2, 3)
+    pygame.draw.circle(surface, border_color, c2, 3, width=1)
+
+    total_h = len(rendered) * line_h
+    for i, r_line in enumerate(rendered):
+        tx = bubble_x + (bubble_w - r_line.get_width()) // 2
+        ty = bubble_y + (bubble_h - total_h) // 2 + i * line_h
+        surface.blit(r_line, (tx, ty))
+
+
 def init_camera(preferred_idx=0, width=640, height=480):
     """Attempt to open camera capped at 640x480 max for performance, prioritizing MSMF on Windows."""
     backends = [cv2.CAP_MSMF, cv2.CAP_ANY, cv2.CAP_DSHOW] if sys.platform == "win32" else [cv2.CAP_ANY]
@@ -790,7 +850,7 @@ def main():
             if temporal_defense.active:
                 frame = temporal_defense.denoise_frame(frame, method="median", ksize=3)
 
-        # A. Hand Gesture Tracking (for summon / dismiss / reward / punish) on the perturbed input
+        # A. Hand Gesture Tracking (mirrored viewport half: image-left = Cat side, image-right = Witch side)
         lm, raw_gesture, g_score = tracker.process(rgb_small)
         hand_side = "NONE"
         if lm is not None:
@@ -1376,97 +1436,21 @@ def main():
                         scale_factor=1.0,
                     )
 
-            # Draw Cat Mind Thought Bubble (above pet head, circular/oval + typewriter)
-            thought_text = cat_mind.get_typed_thought()
-            if thought_text and cat_status in ("ACTIVE", "SPAWNING"):
-                # Render multi-line thought bubble if long
-                max_bubble_chars = 28
-                words = thought_text.split()
-                lines = []
-                curr_line = []
-                curr_len = 0
-                for w in words:
-                    if curr_len + len(w) + 1 <= max_bubble_chars:
-                        curr_line.append(w)
-                        curr_len += len(w) + 1
-                    else:
-                        if curr_line:
-                            lines.append(" ".join(curr_line))
-                        curr_line = [w]
-                        curr_len = len(w)
-                if curr_line:
-                    lines.append(" ".join(curr_line))
-
-                lines = lines[:2] # at most 2 lines
-                rendered_lines = [thought_font.render(ln, True, (15, 23, 42)) for ln in lines]
-                max_w = max(s.get_width() for s in rendered_lines) + 42
-                line_h = 16
-                bubble_h = len(rendered_lines) * line_h + 26
-                bubble_w = max(130, max_w)
-
-                bubble_cx = int(pet_x)
-                # Keep inside camera viewport
-                bubble_cx = max(cam_x + bubble_w // 2 + 10, min(cam_x + cam_w - bubble_w // 2 - 10, bubble_cx))
-                bubble_y = int(render_y - 85 - bubble_h)
-                bubble_rect = pygame.Rect(bubble_cx - bubble_w // 2, bubble_y, bubble_w, bubble_h)
-
-                # Circular / oval speech bubble
-                bubble_surf = pygame.Surface((bubble_w, bubble_h), pygame.SRCALPHA)
-                pygame.draw.ellipse(bubble_surf, (255, 255, 255, 235), (0, 0, bubble_w, bubble_h))
-                pygame.draw.ellipse(bubble_surf, (148, 163, 184, 255), (0, 0, bubble_w, bubble_h), width=2)
-                screen.blit(bubble_surf, (bubble_rect.x, bubble_rect.y))
-
-                # Little tail circles for thought bubble effect
-                c1_x = bubble_cx - 6
-                c1_y = bubble_y + bubble_h + 4
-                c2_x = bubble_cx - 12
-                c2_y = bubble_y + bubble_h + 10
-                pygame.draw.circle(screen, (255, 255, 255, 230), (c1_x, c1_y), 5)
-                pygame.draw.circle(screen, (148, 163, 184, 255), (c1_x, c1_y), 5, width=1)
-                pygame.draw.circle(screen, (255, 255, 255, 230), (c2_x, c2_y), 3)
-                pygame.draw.circle(screen, (148, 163, 184, 255), (c2_x, c2_y), 3, width=1)
-
-                # Text rendering
-                total_th = len(rendered_lines) * line_h
-                for i, r_line in enumerate(rendered_lines):
-                    tx = bubble_rect.x + (bubble_w - r_line.get_width()) // 2
-                    ty = bubble_rect.y + (bubble_h - total_th) // 2 + (i * line_h)
-                    screen.blit(r_line, (tx, ty))
-
-            # Draw Witch Mind Thought Bubble (above witch head, circular/oval + typewriter)
-            if witch is not None and witch_mind is not None and cat_status in ("ACTIVE", "SPAWNING"):
-                w_thought = witch_mind.get_typed_thought()
-                if w_thought:
-                    w_lines = []
-                    curr_l, curr_len = [], 0
-                    for w in w_thought.split():
-                        if curr_len + len(w) + 1 <= 26:
-                            curr_l.append(w)
-                            curr_len += len(w) + 1
-                        else:
-                            if curr_l:
-                                w_lines.append(" ".join(curr_l))
-                            curr_l = [w]
-                            curr_len = len(w)
-                    if curr_l:
-                        w_lines.append(" ".join(curr_l))
-                    w_lines = w_lines[:2]
-                    w_r_lines = [thought_font.render(ln, True, (15, 23, 42)) for ln in w_lines]
-                    wb_w = max(130, max(s.get_width() for s in w_r_lines) + 42)
-                    wb_h = len(w_r_lines) * 16 + 26
-                    wb_cx = max(cam_x + wb_w // 2 + 10, min(cam_x + cam_w - wb_w // 2 - 10, int(witch_x)))
-                    wb_y = int(witch_y + witch_jump_offset - 95 - wb_h)
-                    wb_surf = pygame.Surface((wb_w, wb_h), pygame.SRCALPHA)
-                    pygame.draw.ellipse(wb_surf, (245, 240, 255, 235), (0, 0, wb_w, wb_h))
-                    pygame.draw.ellipse(wb_surf, (167, 139, 250, 255), (0, 0, wb_w, wb_h), width=2)
-                    screen.blit(wb_surf, (wb_cx - wb_w // 2, wb_y))
-                    pygame.draw.circle(screen, (245, 240, 255, 230), (wb_cx + 6, wb_y + wb_h + 4), 5)
-                    pygame.draw.circle(screen, (167, 139, 250, 255), (wb_cx + 6, wb_y + wb_h + 4), 5, width=1)
-                    pygame.draw.circle(screen, (245, 240, 255, 230), (wb_cx + 12, wb_y + wb_h + 10), 3)
-                    pygame.draw.circle(screen, (167, 139, 250, 255), (wb_cx + 12, wb_y + wb_h + 10), 3, width=1)
-                    total_wh = len(w_r_lines) * 16
-                    for idx_l, r_ln in enumerate(w_r_lines):
-                        screen.blit(r_ln, (wb_cx - wb_w // 2 + (wb_w - r_ln.get_width()) // 2, wb_y + (wb_h - total_wh) // 2 + idx_l * 16))
+            # Draw Cat & Witch Mind Thought Bubbles
+            if cat_status in ("ACTIVE", "SPAWNING"):
+                draw_thought_bubble(
+                    screen, thought_font, cat_mind.get_typed_thought(),
+                    pet_x, render_y, cam_x, cam_w,
+                    bg_color=(255, 255, 255, 235), border_color=(148, 163, 184, 255),
+                    tail_dir=-1, max_chars=28, y_offset=85,
+                )
+                if witch is not None and witch_mind is not None:
+                    draw_thought_bubble(
+                        screen, thought_font, witch_mind.get_typed_thought(),
+                        witch_x, witch_y + witch_jump_offset, cam_x, cam_w,
+                        bg_color=(245, 240, 255, 235), border_color=(167, 139, 250, 255),
+                        tail_dir=1, max_chars=26, y_offset=95,
+                    )
 
         screen.set_clip(None)
 

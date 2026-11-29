@@ -76,11 +76,13 @@ aura_project/
 │   ├── brain_box.py        # Brain Box telemetry & explainability HUD
 │   ├── chat_box.py         # Multimodal chat interface & conflict detector
 │   ├── cat_speech_ai.py    # Threaded lightweight contextual dialogue generator
+│   ├── cat_mind_llm.py     # Async Gemini/Groq + local template thought & speech engine
 │   ├── contextual_bandit.py# Contextual Multi-Armed Bandit RL engine
 │   ├── emotion_system.py   # Emotion duration state machine & priority system
 │   ├── face_expression.py  # Face blendshape & emotion recognizer
 │   ├── mesa_pet_agent.py   # Mesa 3.x companion agent model
-│   ├── pet_animator.py     # Frame-by-frame sprite animator pipeline
+│   ├── pet_animator.py     # Frame-by-frame Cat sprite animator pipeline
+│   ├── witch_animator.py   # 8-way directional Witch sprite animator pipeline
 │   └── config.py           # Resolution, camera, and runtime settings
 ├── config.py               # Global root configuration
 ├── requirements.txt        # Python package dependencies
@@ -113,6 +115,12 @@ Launch the full interactive pet system:
 ```powershell
 python src/starter_pet.py
 ```
+
+### 3. Online Speech Setup (Optional)
+
+Copy `.env.example` to `.env` and set either `GEMINI_API_KEY` or `GROQ_API_KEY`:
+- **Green dot** in the Brain Box = online LLM speech active (with 5-response cache).
+- **Yellow dot** = automatic offline fallback to local templates.
 
 ---
 

@@ -348,7 +348,7 @@ class CatMindLLM:
             "generationConfig": {"maxOutputTokens": 15, "temperature": 0.7}
         }).encode("utf-8")
 
-        for model_name in ("gemini-flash-lite-latest", "gemini-flash-latest", "gemini-3.8-flash"):
+        for model_name in ("gemini-flash-lite-latest", "gemini-flash-latest", "gemini-2.5-flash-lite"):
             try:
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={self.gemini_api_key}"
                 request = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
