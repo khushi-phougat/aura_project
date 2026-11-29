@@ -114,6 +114,7 @@ class BrainBox:
         bandit_info: Optional[Dict[str, any]] = None,
         fgsm_active: bool = False,
         defense_stats: Optional[Dict[str, any]] = None,
+        witch_bandit_info: Optional[Dict[str, any]] = None,
     ):
         """Draws the Autonomous Brain Sidebar."""
         surf = self.surface
@@ -168,7 +169,7 @@ class BrainBox:
         # ==========================================
         # SECTION 2: CONTEXTUAL BANDIT DECISION
         # ==========================================
-        sec2 = self.font_bold.render("CONTEXTUAL BANDIT", True, self.SECTION_HEADER)
+        sec2 = self.font_bold.render("CAT BANDIT", True, self.SECTION_HEADER)
         surf.blit(sec2, (x_pad, y))
         y += 18
 
@@ -213,7 +214,7 @@ class BrainBox:
         # ==========================================
         # SECTION 3: TOP LEARNED PREFERENCES
         # ==========================================
-        sec3 = self.font_bold.render("LEARNED PREFERENCES", True, self.SECTION_HEADER)
+        sec3 = self.font_bold.render("CAT PREFERENCES", True, self.SECTION_HEADER)
         surf.blit(sec3, (x_pad, y))
         y += 18
 
@@ -234,6 +235,44 @@ class BrainBox:
                     surf.blit(self.font_small.render(line, True, q_col), (x_pad, y))
                     y += 14
             y += 2
+
+        # ==========================================
+        # SECTION 3B: WITCH BANDIT PREFERENCES
+        # ==========================================
+        if witch_bandit_info is not None:
+            pygame.draw.line(surf, (51, 65, 85), (x_pad, y), (self.WIDTH - x_pad, y), 1)
+            y += 6
+            sec3w = self.font_bold.render("WITCH BANDIT", True, (167, 139, 250))
+            surf.blit(sec3w, (x_pad, y))
+            y += 18
+
+            w_action = witch_bandit_info.get("action", "idle").upper()
+            w_exploring = witch_bandit_info.get("is_exploring", False)
+            w_q = witch_bandit_info.get("q_val", 0.0)
+            w_tag = "EXPLORE" if w_exploring else "EXPLOIT"
+            w_tag_col = self.YELLOW_TEXT if w_exploring else self.GREEN_TEXT
+            surf.blit(self.font.render(f"Action: {w_action}", True, self.TEXT_COLOR), (x_pad, y))
+            surf.blit(self.font_bold.render(f"[{w_tag}]", True, w_tag_col), (x_pad + 155, y))
+            y += 16
+
+            surf.blit(self.font_small.render(f"Q({observed_emotion}, {w_action.lower()}): {w_q:+.2f}", True, self.MUTED_TEXT), (x_pad, y))
+            y += 16
+
+            if "all_best" in witch_bandit_info:
+                w_all_b = witch_bandit_info["all_best"]
+                cur_ctx = observed_emotion.lower()
+                sorted_w = [cur_ctx] + [c for c in w_all_b.keys() if c != cur_ctx]
+                for ctx_name in sorted_w[:3]:
+                    if ctx_name in w_all_b:
+                        top_a, top_q = w_all_b[ctx_name]
+                        ctx_label = ctx_name.capitalize()[:7]
+                        is_current = (ctx_name == cur_ctx)
+                        q_col = self.GREEN_TEXT if top_q > 0.25 else (self.RED_TEXT if top_q < -0.1 else self.TEXT_COLOR)
+                        bullet = "▶" if is_current else " "
+                        line = f"{bullet}{ctx_label:6s} -> {top_a[:5]:5s} ({top_q:+.2f})"
+                        surf.blit(self.font_small.render(line, True, q_col), (x_pad, y))
+                        y += 14
+                y += 2
 
         # ==========================================
         # SECTION 4: ADVERSARIAL DEFENSE (When FGSM Active)
@@ -337,6 +376,8 @@ class BrainBox:
         bandit_info: Optional[Dict[str, any]] = None,
         fgsm_active: bool = False,
         defense_stats: Optional[Dict[str, any]] = None,
+        witch_bandit_info: Optional[Dict[str, any]] = None,
+        speech_online: bool = False,
         force_draw: bool = False
     ):
         """Updates Brain Box cache at 5Hz or when dirty and blits to target surface."""
@@ -362,6 +403,9 @@ class BrainBox:
                 bandit_info=bandit_info,
                 fgsm_active=fgsm_active,
                 defense_stats=defense_stats,
+                witch_bandit_info=witch_bandit_info,
             )
 
         surface.blit(self.surface, (self.x, self.y))
+        dot_color = (34, 197, 94) if speech_online else (234, 179, 8)
+        pygame.draw.circle(surface, dot_color, (self.x + self.surface.get_width() - 14, self.y + 16), 5)

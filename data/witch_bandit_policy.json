@@ -1,0 +1,68 @@
+{
+  "q_values": {
+    "happy": {
+      "idle": 0.2,
+      "walk": 0.2,
+      "run": 0.2,
+      "jump": 0.2
+    },
+    "sad": {
+      "idle": 0.2,
+      "walk": 0.2,
+      "run": 0.2,
+      "jump": 0.2
+    },
+    "surprised": {
+      "idle": 0.2,
+      "walk": 0.2,
+      "run": 0.2,
+      "jump": 0.2
+    },
+    "fearful": {
+      "idle": -1.0,
+      "walk": 0.2,
+      "run": 0.2,
+      "jump": 0.2
+    },
+    "neutral": {
+      "idle": 0.3999999999999999,
+      "walk": 0.2,
+      "run": 0.2,
+      "jump": 0.2
+    }
+  },
+  "action_counts": {
+    "happy": {
+      "idle": 0,
+      "walk": 0,
+      "run": 0,
+      "jump": 0
+    },
+    "sad": {
+      "idle": 0,
+      "walk": 0,
+      "run": 0,
+      "jump": 0
+    },
+    "surprised": {
+      "idle": 0,
+      "walk": 0,
+      "run": 0,
+      "jump": 0
+    },
+    "fearful": {
+      "idle": 2,
+      "walk": 0,
+      "run": 0,
+      "jump": 0
+    },
+    "neutral": {
+      "idle": 20,
+      "walk": 0,
+      "run": 0,
+      "jump": 0
+    }
+  },
+  "total_decisions": 0,
+  "total_rewards": 3
+}

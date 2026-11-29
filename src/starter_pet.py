@@ -433,12 +433,21 @@ def main():
     witch_jumping = False
     witch_jump_vy = 0.0
     witch_jump_offset = 0.0
+    point_hold_time = 0.0
+    last_point_gesture = "NONE"
+    witch_action_label = "idle"
 
-    # Initialize Autonomous Contextual Bandit
+    # Initialize Autonomous Contextual Bandits (separate learned preferences for Cat & Witch)
     bandit = ContextualBandit(
         actions=["idle", "walk", "run", "jump_fall", "slide"],
         contexts=["happy", "sad", "surprised", "fearful", "neutral"],
         epsilon=0.15,
+    )
+    witch_bandit = ContextualBandit(
+        actions=["idle", "walk", "run", "jump"],
+        contexts=["happy", "sad", "surprised", "fearful", "neutral"],
+        epsilon=0.15,
+        save_path=str(Path(__file__).parent.parent / "data" / "witch_bandit_policy.json"),
     )
 
     # Initialize Face Expression Recognizer with MediaPipe blendshapes
@@ -506,8 +515,9 @@ def main():
     fgsm_hurt_cooldown = 0.0  # cooldown to avoid spamming hurt animation
     temporal_defense = TemporalSmoothingDefense(window_size=5)
 
-    # Cat Mind LLM Module (Inner Monologue & Thoughts)
-    cat_mind = CatMindLLM()
+    # Cat & Witch Mind LLM Modules (Inner Monologue & Thoughts)
+    cat_mind = CatMindLLM(persona="cat")
+    witch_mind = CatMindLLM(persona="witch") if witch is not None else None
     thought_font = pygame.font.SysFont("consolas", 12, bold=True)
 
     print("=" * 65)
@@ -545,6 +555,8 @@ def main():
                     current_animation = previous_animation if previous_animation else "idle"
                     pet.set_animation(current_animation, restart=True)
                     pet.set_mood_tint((255, 255, 255))
+                    if witch is not None:
+                        witch.set_mood_tint((255, 255, 255))
                 brain_box.log_event("Feedback complete -> resumed " + current_animation)
 
         # Handle Pygame Events
@@ -586,12 +598,25 @@ def main():
                     if cat_status == "ACTIVE" and emotion_overlay == "NONE":
                         # Reward current action for currently observed emotion
                         bandit.update_reward(1.0, context=observed_emotion, action=current_animation)
+                        if witch is not None:
+                            witch_bandit.update_reward(1.0, context=observed_emotion, action=witch_action_label)
+                            witch.set_mood_tint((255, 235, 120))
+                            if not witch_jumping:
+                                witch_jumping = True
+                                witch_jump_vy = -260.0
+                                witch.set_animation("run-up", restart=True)
                         speech_ai.on_reward_received(1.0, observed_emotion, current_animation)
                         cat_mind.request_thought(
                             emotion=observed_emotion,
                             action=current_animation,
                             reward=1.0
                         )
+                        if witch_mind is not None:
+                            witch_mind.request_thought(
+                                emotion=observed_emotion,
+                                action=witch_action_label,
+                                reward=1.0
+                            )
                         previous_animation = current_animation
                         emotion_overlay = "HAPPY"
                         overlay_timer = overlay_duration
@@ -603,12 +628,21 @@ def main():
                     if cat_status == "ACTIVE" and emotion_overlay == "NONE":
                         # Punish current action for currently observed emotion
                         bandit.update_reward(-1.0, context=observed_emotion, action=current_animation)
+                        if witch is not None:
+                            witch_bandit.update_reward(-1.0, context=observed_emotion, action=witch_action_label)
+                            witch.set_mood_tint((255, 120, 120))
                         speech_ai.on_reward_received(-1.0, observed_emotion, current_animation)
                         cat_mind.request_thought(
                             emotion=observed_emotion,
                             action=current_animation,
                             reward=-1.0
                         )
+                        if witch_mind is not None:
+                            witch_mind.request_thought(
+                                emotion=observed_emotion,
+                                action=witch_action_label,
+                                reward=-1.0
+                            )
                         previous_animation = current_animation
                         emotion_overlay = "HURT"
                         overlay_timer = overlay_duration
@@ -682,7 +716,8 @@ def main():
                     chat_box.add_message("System", f"🛡️ Temporal Defense {status_str}", "happy" if def_state else "neutral")
                 elif event.key == pygame.K_r:
                     bandit.reset_policy()
-                    brain_box.log_event("Bandit Policy Reset to Baseline")
+                    witch_bandit.reset_policy()
+                    brain_box.log_event("Bandit Policies Reset (Cat & Witch)")
                     chat_box.add_message("System", "🔄 Learned preferences reset to baseline blank slate.", "neutral")
                 elif event.key == pygame.K_e:
                     report_file = temporal_defense.export_benchmark_report(epsilon=fgsm_attack.epsilon)
@@ -757,6 +792,10 @@ def main():
 
         # A. Hand Gesture Tracking (for summon / dismiss / reward / punish) on the perturbed input
         lm, raw_gesture, g_score = tracker.process(rgb_small)
+        hand_side = "NONE"
+        if lm is not None:
+            hand_cx = (lm[0].x + lm[9].x) / 2.0
+            hand_side = "LEFT" if hand_cx < 0.5 else "RIGHT"
 
         if lm and config.SHOW_LANDMARKS:
             tracker.draw_landmarks(frame, lm)
@@ -810,7 +849,9 @@ def main():
                 overlay_timer = overlay_duration
                 pet.set_animation("hurt", restart=True)
                 pet.set_mood_tint((255, 80, 80))
-                brain_box.log_event(f"FGSM flipped {clean_gesture} -> {raw_gesture}! Cat hurt!")
+                if witch is not None:
+                    witch.set_mood_tint((255, 80, 80))
+                brain_box.log_event(f"FGSM flipped {clean_gesture} -> {raw_gesture}! Pets hurt!")
                 chat_box.add_message("Pet", f"*hisses* Vision distorted! ({clean_gesture} broke)", "fearful")
             elif defense_blocked_attack and emotion_overlay == "HURT":
                 # When defense succeeds, cancel hurt state and restore cat to normal behavior immediately
@@ -819,6 +860,8 @@ def main():
                 current_animation = previous_animation if previous_animation else "idle"
                 pet.set_animation(current_animation, restart=True)
                 pet.set_mood_tint((255, 255, 255))
+                if witch is not None:
+                    witch.set_mood_tint((255, 255, 255))
                 brain_box.log_event(f"Defense blocked attack! Cat recovered.")
                 chat_box.add_message("System", f"🛡️ Temporal Defense restored vision to {clean_gesture}!", "happy")
 
@@ -850,7 +893,7 @@ def main():
 
         # Spatial awareness for Witch: CNN pointing gestures -> 8-way walk/run; face -> idle direction
         if witch is not None and cat_status == "ACTIVE" and emotion_overlay == "NONE":
-            # Determine face direction from MediaPipe face landmarks (nose tip vs. face center)
+            # Determine face direction (including diagonals) from MediaPipe face landmarks
             face_dir = "down"  # default: facing front/camera
             if face_landmarks is not None:
                 nose = face_landmarks[1]       # nose tip
@@ -860,47 +903,70 @@ def main():
                 face_cy = (face_landmarks[10].y + face_landmarks[152].y) / 2.0  # forehead to chin mid
                 fdx = nose.x - face_cx
                 fdy = nose.y - face_cy
-                if fdx < -0.025:
-                    face_dir = "right"   # webcam mirrored: nose left of center = looking right
-                elif fdx > 0.025:
-                    face_dir = "left"
-                if fdy < -0.03:
-                    face_dir = "up"
+                horiz = "right" if fdx < -0.025 else ("left" if fdx > 0.025 else "")
+                vert = "up" if fdy < -0.03 else ("down" if fdy > 0.03 else "")
+                if horiz == "right" and vert == "up":
+                    face_dir = "northeast"
+                elif horiz == "left" and vert == "up":
+                    face_dir = "northwest"
+                elif horiz == "right" and vert == "down":
+                    face_dir = "southeast"
+                elif horiz == "left" and vert == "down":
+                    face_dir = "southwest"
+                elif horiz:
+                    face_dir = horiz
+                elif vert:
+                    face_dir = vert
 
-            # Map CNN pointing gestures to witch movement
-            point_map = {
-                "POINT_LEFT": ("left", "walk-left"),
-                "POINT_RIGHT": ("right", "walk-right"),
-                "POINT_UP": ("up", "run-up"),
-                "POINT_DOWN": ("down", "walk-down"),
-                "POINT_FRONT": ("down", "walk-down"),
-                "POINT_BACK": ("up", "walk-up"),
+            # Map CNN pointing gestures to witch movement (with walk -> run acceleration after 1.5s)
+            point_dirs = {
+                "POINT_LEFT": "left",
+                "POINT_RIGHT": "right",
+                "POINT_UP": "up",
+                "POINT_DOWN": "down",
+                "POINT_FRONT": "down",
+                "POINT_BACK": "up",
             }
 
-            if detected_gesture in point_map:
-                move_dir, anim_key = point_map[detected_gesture]
-                witch_vx, witch_vy = 0.0, 0.0
-                speed = 180.0
+            if detected_gesture in point_dirs and (hand_side == "RIGHT" or hand_side == "NONE"):
+                if detected_gesture == last_point_gesture:
+                    point_hold_time += dt
+                else:
+                    last_point_gesture = detected_gesture
+                    point_hold_time = 0.0
 
-                if detected_gesture == "POINT_UP" and not witch_jumping:
-                    witch_jumping = True
-                    witch_jump_vy = -380.0
-                    witch.set_animation("run-up", restart=True)
-                elif detected_gesture != "POINT_UP":
-                    if move_dir == "left":
-                        witch_vx = -speed
-                    elif move_dir == "right":
-                        witch_vx = speed
-                    elif move_dir == "down":
-                        witch_vy = speed
-                    elif move_dir == "up":
-                        witch_vy = -speed
-                    witch.set_animation(anim_key)
+                is_running = point_hold_time >= 1.5
+                motion = "run" if is_running else "walk"
+                speed = 260.0 if is_running else 180.0
+                move_dir = point_dirs[detected_gesture]
+                witch_vx, witch_vy = 0.0, 0.0
+
+                if move_dir == "left":
+                    witch_vx = -speed
+                elif move_dir == "right":
+                    witch_vx = speed
+                elif move_dir == "down":
+                    witch_vy = speed
+                elif move_dir == "up":
+                    witch_vy = -speed
+                witch_action_label = motion
+                witch.set_animation(f"{motion}-{move_dir}")
+                if witch_mind is not None:
+                    witch_mind.request_thought(
+                        emotion=observed_emotion,
+                        action=f"{motion}_{move_dir}",
+                        under_attack=fgsm_attack.active,
+                        defense_active=temporal_defense.active,
+                        defense_blocked=defense_blocked_attack
+                    )
             elif detected_gesture in ("NONE", "OPEN_PALM", "FIST", "THUMBS_UP", "THUMBS_DOWN", "WHATAREYOUDOING"):
+                last_point_gesture = "NONE"
+                point_hold_time = 0.0
                 # No pointing — stop moving, face the direction of user's face
                 if witch_vx != 0.0 or witch_vy != 0.0:
                     witch_vx, witch_vy = 0.0, 0.0
                 if not witch_jumping:
+                    witch_action_label = "idle"
                     witch.set_animation(f"idle-{face_dir}")
 
             # Apply jump physics
@@ -984,6 +1050,8 @@ def main():
                     witch.set_animation("idle-down", restart=True)
                 pet.set_animation(current_animation, restart=True)
                 pet.set_mood_tint((255, 255, 255))
+                if witch is not None:
+                    witch.set_mood_tint((255, 255, 255))
                 brain_box.last_input = "Palm: Summon Cat"
                 brain_box.log_event(f"Palm: Summon ({spawn_type})")
 
@@ -1001,51 +1069,91 @@ def main():
         elif detected_gesture == "THUMBS_UP" and not active_gesture_handled:
             if cat_status == "ACTIVE" and emotion_overlay == "NONE":
                 active_gesture_handled = True
-                # Reinforce contextual bandit with +1 reward
-                bandit.update_reward(1.0, context=observed_emotion, action=current_animation)
-                speech_ai.on_reward_received(1.0, observed_emotion, current_animation)
-                cat_mind.request_thought(
-                    emotion=observed_emotion,
-                    action=current_animation,
-                    reward=1.0
-                )
-                previous_animation = current_animation
-                emotion_overlay = "HAPPY"
-                overlay_timer = overlay_duration
-                pet.set_animation("jump", restart=True)
-                pet.set_mood_tint((255, 235, 120))
-                brain_box.last_input = "Thumb Up (Reward +1)"
-                brain_box.log_event(f"Reward (+1): {current_animation} on {observed_emotion}")
+                if hand_side == "LEFT" or witch is None:
+                    # Reinforce Cat bandit only
+                    bandit.update_reward(1.0, context=observed_emotion, action=current_animation)
+                    speech_ai.on_reward_received(1.0, observed_emotion, current_animation)
+                    cat_mind.request_thought(
+                        emotion=observed_emotion,
+                        action=current_animation,
+                        reward=1.0
+                    )
+                    previous_animation = current_animation
+                    emotion_overlay = "HAPPY"
+                    overlay_timer = overlay_duration
+                    pet.set_animation("jump", restart=True)
+                    pet.set_mood_tint((255, 235, 120))
+                    brain_box.last_input = "Thumb Up -> Cat (+1)"
+                    brain_box.log_event(f"Cat Reward (+1): {current_animation} on {observed_emotion}")
+                elif hand_side == "RIGHT" and witch is not None:
+                    # Reinforce Witch bandit only
+                    witch_bandit.update_reward(1.0, context=observed_emotion, action=witch_action_label)
+                    witch.set_mood_tint((255, 235, 120))
+                    if not witch_jumping:
+                        witch_jumping = True
+                        witch_jump_vy = -260.0
+                        witch.set_animation("run-up", restart=True)
+                    if witch_mind is not None:
+                        witch_mind.request_thought(
+                            emotion=observed_emotion,
+                            action=witch_action_label,
+                            reward=1.0
+                        )
+                    overlay_timer = overlay_duration
+                    brain_box.last_input = "Thumb Up -> Witch (+1)"
+                    brain_box.log_event(f"Witch Reward (+1): {witch_action_label} on {observed_emotion}")
 
         elif detected_gesture == "THUMBS_DOWN" and not active_gesture_handled:
             if cat_status == "ACTIVE" and emotion_overlay == "NONE":
                 active_gesture_handled = True
-                # Penalize contextual bandit with -1 reward
-                bandit.update_reward(-1.0, context=observed_emotion, action=current_animation)
-                speech_ai.on_reward_received(-1.0, observed_emotion, current_animation)
-                cat_mind.request_thought(
-                    emotion=observed_emotion,
-                    action=current_animation,
-                    reward=-1.0
-                )
-                previous_animation = current_animation
-                emotion_overlay = "HURT"
-                overlay_timer = overlay_duration
-                pet.set_animation("hurt", restart=True)
-                pet.set_mood_tint((255, 120, 120))
-                brain_box.last_input = "Thumb Down (Punish -1)"
-                brain_box.log_event(f"Punish (-1): {current_animation} on {observed_emotion}")
+                if hand_side == "LEFT" or witch is None:
+                    # Penalize Cat bandit only
+                    bandit.update_reward(-1.0, context=observed_emotion, action=current_animation)
+                    speech_ai.on_reward_received(-1.0, observed_emotion, current_animation)
+                    cat_mind.request_thought(
+                        emotion=observed_emotion,
+                        action=current_animation,
+                        reward=-1.0
+                    )
+                    previous_animation = current_animation
+                    emotion_overlay = "HURT"
+                    overlay_timer = overlay_duration
+                    pet.set_animation("hurt", restart=True)
+                    pet.set_mood_tint((255, 120, 120))
+                    brain_box.last_input = "Thumb Down -> Cat (-1)"
+                    brain_box.log_event(f"Cat Punish (-1): {current_animation} on {observed_emotion}")
+                elif hand_side == "RIGHT" and witch is not None:
+                    # Penalize Witch bandit only
+                    witch_bandit.update_reward(-1.0, context=observed_emotion, action=witch_action_label)
+                    witch.set_mood_tint((255, 120, 120))
+                    if witch_mind is not None:
+                        witch_mind.request_thought(
+                            emotion=observed_emotion,
+                            action=witch_action_label,
+                            reward=-1.0
+                        )
+                    overlay_timer = overlay_duration
+                    brain_box.last_input = "Thumb Down -> Witch (-1)"
+                    brain_box.log_event(f"Witch Punish (-1): {witch_action_label} on {observed_emotion}")
 
         elif detected_gesture == "WHATAREYOUDOING" and not active_gesture_handled:
             if cat_status == "ACTIVE" and emotion_overlay == "NONE":
                 active_gesture_handled = True
-                previous_animation = current_animation
-                emotion_overlay = "CONFUSED"
-                overlay_timer = overlay_duration
-                pet.set_animation("itch", restart=True)
-                pet.set_mood_tint((200, 180, 255))
-                brain_box.last_input = "What Are You Doing? (Confused)"
-                brain_box.log_event("Confused: Pet has no idea what is happening")
+                if hand_side == "LEFT" or witch is None:
+                    previous_animation = current_animation
+                    emotion_overlay = "CONFUSED"
+                    overlay_timer = overlay_duration
+                    pet.set_animation("itch", restart=True)
+                    pet.set_mood_tint((200, 180, 255))
+                    brain_box.last_input = "Confused -> Cat"
+                    brain_box.log_event("Confused: Cat has no idea what is happening")
+                elif hand_side == "RIGHT" and witch is not None:
+                    witch.set_mood_tint((200, 180, 255))
+                    if witch_mind is not None:
+                        witch_mind.request_thought(emotion=observed_emotion, action="confused")
+                    overlay_timer = overlay_duration
+                    brain_box.last_input = "Confused -> Witch"
+                    brain_box.log_event("Confused: Witch has no idea what is happening")
 
         # ----------------------------------------------------
         # AUTONOMOUS BANDIT DECISION CYCLE
@@ -1071,6 +1179,15 @@ def main():
                     defense_active=temporal_defense.active,
                     defense_blocked=defense_blocked_attack
                 )
+                if witch_mind is not None:
+                    witch_mind.request_thought(
+                        emotion=observed_emotion,
+                        action=witch_action_label,
+                        is_exploring=is_exploring,
+                        under_attack=fgsm_attack.active,
+                        defense_active=temporal_defense.active,
+                        defense_blocked=defense_blocked_attack
+                    )
                 if chosen_action != current_animation:
                     current_animation = chosen_action
                     previous_animation = chosen_action
@@ -1195,6 +1312,26 @@ def main():
             "all_best": all_best,
         }
 
+        # Prepare Witch Bandit telemetry
+        witch_bandit_telemetry = None
+        if witch is not None:
+            w_best_act, w_best_q = witch_bandit.get_best_action_for_context(observed_emotion)
+            w_cur_q = witch_bandit.q_values.get(observed_emotion, {}).get(witch_action_label, 0.0)
+            w_all_best = {}
+            for ctx_name in witch_bandit.contexts:
+                wb_act, wb_q = witch_bandit.get_best_action_for_context(ctx_name)
+                w_all_best[ctx_name] = (wb_act, wb_q)
+            witch_bandit_telemetry = {
+                "action": witch_action_label,
+                "is_exploring": witch_bandit.last_exploration,
+                "q_val": w_cur_q,
+                "best_action": w_best_act,
+                "best_q": w_best_q,
+                "total_decisions": witch_bandit.total_decisions,
+                "total_rewards": witch_bandit.total_rewards,
+                "all_best": w_all_best,
+            }
+
         # ========================================================
         # RENDERING ORDER
         # ========================================================
@@ -1239,11 +1376,11 @@ def main():
                         scale_factor=1.0,
                     )
 
-            # Draw Cat Mind Thought Bubble (above pet head)
-            thought_text = cat_mind.get_current_thought()
+            # Draw Cat Mind Thought Bubble (above pet head, circular/oval + typewriter)
+            thought_text = cat_mind.get_typed_thought()
             if thought_text and cat_status in ("ACTIVE", "SPAWNING"):
                 # Render multi-line thought bubble if long
-                max_bubble_chars = 32
+                max_bubble_chars = 28
                 words = thought_text.split()
                 lines = []
                 curr_line = []
@@ -1262,10 +1399,10 @@ def main():
 
                 lines = lines[:2] # at most 2 lines
                 rendered_lines = [thought_font.render(ln, True, (15, 23, 42)) for ln in lines]
-                max_w = max(s.get_width() for s in rendered_lines) + 20
+                max_w = max(s.get_width() for s in rendered_lines) + 42
                 line_h = 16
-                bubble_h = len(rendered_lines) * line_h + 12
-                bubble_w = max(110, max_w)
+                bubble_h = len(rendered_lines) * line_h + 26
+                bubble_w = max(130, max_w)
 
                 bubble_cx = int(pet_x)
                 # Keep inside camera viewport
@@ -1273,10 +1410,10 @@ def main():
                 bubble_y = int(render_y - 85 - bubble_h)
                 bubble_rect = pygame.Rect(bubble_cx - bubble_w // 2, bubble_y, bubble_w, bubble_h)
 
-                # Bubble background with slight translucency
+                # Circular / oval speech bubble
                 bubble_surf = pygame.Surface((bubble_w, bubble_h), pygame.SRCALPHA)
-                pygame.draw.rect(bubble_surf, (255, 255, 255, 235), (0, 0, 0 + bubble_w, 0 + bubble_h), border_radius=10)
-                pygame.draw.rect(bubble_surf, (148, 163, 184, 255), (0, 0, 0 + bubble_w, 0 + bubble_h), width=1, border_radius=10)
+                pygame.draw.ellipse(bubble_surf, (255, 255, 255, 235), (0, 0, bubble_w, bubble_h))
+                pygame.draw.ellipse(bubble_surf, (148, 163, 184, 255), (0, 0, bubble_w, bubble_h), width=2)
                 screen.blit(bubble_surf, (bubble_rect.x, bubble_rect.y))
 
                 # Little tail circles for thought bubble effect
@@ -1284,18 +1421,65 @@ def main():
                 c1_y = bubble_y + bubble_h + 4
                 c2_x = bubble_cx - 12
                 c2_y = bubble_y + bubble_h + 10
-                pygame.draw.circle(screen, (255, 255, 255, 230), (c1_x, c1_y), 4)
-                pygame.draw.circle(screen, (148, 163, 184, 255), (c1_x, c1_y), 4, width=1)
-                pygame.draw.circle(screen, (255, 255, 255, 230), (c2_x, c2_y), 2)
-                pygame.draw.circle(screen, (148, 163, 184, 255), (c2_x, c2_y), 2, width=1)
+                pygame.draw.circle(screen, (255, 255, 255, 230), (c1_x, c1_y), 5)
+                pygame.draw.circle(screen, (148, 163, 184, 255), (c1_x, c1_y), 5, width=1)
+                pygame.draw.circle(screen, (255, 255, 255, 230), (c2_x, c2_y), 3)
+                pygame.draw.circle(screen, (148, 163, 184, 255), (c2_x, c2_y), 3, width=1)
 
                 # Text rendering
+                total_th = len(rendered_lines) * line_h
                 for i, r_line in enumerate(rendered_lines):
                     tx = bubble_rect.x + (bubble_w - r_line.get_width()) // 2
-                    ty = bubble_rect.y + 6 + (i * line_h)
+                    ty = bubble_rect.y + (bubble_h - total_th) // 2 + (i * line_h)
                     screen.blit(r_line, (tx, ty))
 
+            # Draw Witch Mind Thought Bubble (above witch head, circular/oval + typewriter)
+            if witch is not None and witch_mind is not None and cat_status in ("ACTIVE", "SPAWNING"):
+                w_thought = witch_mind.get_typed_thought()
+                if w_thought:
+                    w_lines = []
+                    curr_l, curr_len = [], 0
+                    for w in w_thought.split():
+                        if curr_len + len(w) + 1 <= 26:
+                            curr_l.append(w)
+                            curr_len += len(w) + 1
+                        else:
+                            if curr_l:
+                                w_lines.append(" ".join(curr_l))
+                            curr_l = [w]
+                            curr_len = len(w)
+                    if curr_l:
+                        w_lines.append(" ".join(curr_l))
+                    w_lines = w_lines[:2]
+                    w_r_lines = [thought_font.render(ln, True, (15, 23, 42)) for ln in w_lines]
+                    wb_w = max(130, max(s.get_width() for s in w_r_lines) + 42)
+                    wb_h = len(w_r_lines) * 16 + 26
+                    wb_cx = max(cam_x + wb_w // 2 + 10, min(cam_x + cam_w - wb_w // 2 - 10, int(witch_x)))
+                    wb_y = int(witch_y + witch_jump_offset - 95 - wb_h)
+                    wb_surf = pygame.Surface((wb_w, wb_h), pygame.SRCALPHA)
+                    pygame.draw.ellipse(wb_surf, (245, 240, 255, 235), (0, 0, wb_w, wb_h))
+                    pygame.draw.ellipse(wb_surf, (167, 139, 250, 255), (0, 0, wb_w, wb_h), width=2)
+                    screen.blit(wb_surf, (wb_cx - wb_w // 2, wb_y))
+                    pygame.draw.circle(screen, (245, 240, 255, 230), (wb_cx + 6, wb_y + wb_h + 4), 5)
+                    pygame.draw.circle(screen, (167, 139, 250, 255), (wb_cx + 6, wb_y + wb_h + 4), 5, width=1)
+                    pygame.draw.circle(screen, (245, 240, 255, 230), (wb_cx + 12, wb_y + wb_h + 10), 3)
+                    pygame.draw.circle(screen, (167, 139, 250, 255), (wb_cx + 12, wb_y + wb_h + 10), 3, width=1)
+                    total_wh = len(w_r_lines) * 16
+                    for idx_l, r_ln in enumerate(w_r_lines):
+                        screen.blit(r_ln, (wb_cx - wb_w // 2 + (wb_w - r_ln.get_width()) // 2, wb_y + (wb_h - total_wh) // 2 + idx_l * 16))
+
         screen.set_clip(None)
+
+        # Subtle zone divider & labels for Cat (left) and Witch (right)
+        if witch is not None:
+            mid_x = cam_x + cam_w // 2
+            div_surf = pygame.Surface((2, cam_h), pygame.SRCALPHA)
+            div_surf.fill((0, 0, 0, 45))
+            screen.blit(div_surf, (mid_x, cam_y))
+            cat_lbl = hud_font.render("CAT (Bandit)" + (" [HAND]" if hand_side == "LEFT" else ""), True, (0, 0, 0))
+            witch_lbl = hud_font.render("WITCH (Spatial)" + (" [HAND]" if hand_side == "RIGHT" else ""), True, (0, 0, 0))
+            screen.blit(cat_lbl, (cam_x + 12, cam_y + cam_h - 22))
+            screen.blit(witch_lbl, (mid_x + 12, cam_y + cam_h - 22))
 
         # HUD Information Overlay on Camera
         fps = clock.get_fps()
@@ -1309,7 +1493,10 @@ def main():
         gest_hud = hud_font.render(f"Gesture: {detected_gesture}", True, (0, 0, 0))
         screen.blit(gest_hud, (cam_x + 12, cam_y + 44))
 
-        status_surf = hud_font.render(f"Cat: {cat_status} | Action: {current_animation.upper()}", True, (0, 0, 0))
+        if witch is not None:
+            status_surf = hud_font.render(f"Cat: {cat_status} ({current_animation.upper()}) | Witch: {witch.current_animation.upper()}", True, (0, 0, 0))
+        else:
+            status_surf = hud_font.render(f"Cat: {cat_status} | Action: {current_animation.upper()}", True, (0, 0, 0))
         screen.blit(status_surf, (cam_x + 12, cam_y + 60))
 
         if emotion_overlay != "NONE":
@@ -1355,6 +1542,8 @@ def main():
             bandit_info=bandit_telemetry,
             fgsm_active=fgsm_attack.active,
             defense_stats=temporal_defense.get_comparison_stats(),
+            witch_bandit_info=witch_bandit_telemetry,
+            speech_online=(cat_mind.is_online or (witch_mind is not None and witch_mind.is_online)),
         )
 
         pygame.display.flip()
