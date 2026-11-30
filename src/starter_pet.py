@@ -274,6 +274,14 @@ class HandTracker:
             if self.cnn_params is not None and landmarks is not None:
                 cnn_name, cnn_score = self._predict_cnn(rgb_cont, landmarks)
                 if cnn_score >= 0.45:
+                    # Refine POINT_* direction using exact index-finger vector (MCP=5 -> Tip=8)
+                    if cnn_name.startswith("POINT_"):
+                        fdx = landmarks[8].x - landmarks[5].x
+                        fdy = landmarks[8].y - landmarks[5].y
+                        if abs(fdx) > abs(fdy) * 1.15:
+                            cnn_name = "POINT_LEFT" if fdx < 0 else "POINT_RIGHT"
+                        elif abs(fdy) > abs(fdx) * 1.15:
+                            cnn_name = "POINT_UP" if fdy < 0 else "POINT_DOWN"
                     return landmarks, cnn_name, cnn_score
                 return landmarks, "NONE", cnn_score
 
@@ -496,6 +504,9 @@ def main():
     point_hold_time = 0.0
     last_point_gesture = "NONE"
     witch_action_label = "idle"
+    witch_face_dir = "down"
+    witch_face_candidate = "down"
+    witch_face_timer = 0.0
 
     # Initialize Autonomous Contextual Bandits (separate learned preferences for Cat & Witch)
     bandit = ContextualBandit(
@@ -1041,32 +1052,39 @@ def main():
         if active_gesture == "NONE" and gesture_streak >= 3:
             active_gesture_handled = False
 
-        # Spatial awareness for Witch: CNN pointing gestures -> 8-way walk/run; face -> idle direction
+        # Spatial awareness for Witch: CNN pointing gestures -> 8-way walk/run; user face position -> idle direction
         if witch is not None and cat_status == "ACTIVE" and emotion_overlay == "NONE":
-            # Determine face direction (including diagonals) from MediaPipe face landmarks
-            face_dir = "down"  # default: facing front/camera
+            # Determine direction FROM Witch TO User's face position (so Witch always looks at user)
+            cand_dir = "down"
             if face_landmarks is not None:
-                nose = face_landmarks[1]       # nose tip
-                left_ear = face_landmarks[234]  # left face edge
-                right_ear = face_landmarks[454] # right face edge
-                face_cx = (left_ear.x + right_ear.x) / 2.0
-                face_cy = (face_landmarks[10].y + face_landmarks[152].y) / 2.0  # forehead to chin mid
-                fdx = nose.x - face_cx
-                fdy = nose.y - face_cy
-                horiz = "right" if fdx < -0.025 else ("left" if fdx > 0.025 else "")
-                vert = "up" if fdy < -0.03 else ("down" if fdy > 0.03 else "")
+                user_fx = cam_x + face_landmarks[1].x * cam_w
+                user_fy = cam_y + face_landmarks[1].y * cam_h
+                dx_u = user_fx - witch_x
+                dy_u = user_fy - witch_y
+                horiz = "right" if dx_u > 45 else ("left" if dx_u < -45 else "")
+                vert = "up" if dy_u < -45 else ("down" if dy_u > 45 else "")
                 if horiz == "right" and vert == "up":
-                    face_dir = "northeast"
+                    cand_dir = "northeast"
                 elif horiz == "left" and vert == "up":
-                    face_dir = "northwest"
+                    cand_dir = "northwest"
                 elif horiz == "right" and vert == "down":
-                    face_dir = "southeast"
+                    cand_dir = "southeast"
                 elif horiz == "left" and vert == "down":
-                    face_dir = "southwest"
+                    cand_dir = "southwest"
                 elif horiz:
-                    face_dir = horiz
+                    cand_dir = horiz
                 elif vert:
-                    face_dir = vert
+                    cand_dir = vert
+
+            # Smoothly debounce face direction transitions (0.18s)
+            if cand_dir == witch_face_candidate:
+                witch_face_timer += dt
+                if witch_face_timer >= 0.18:
+                    witch_face_dir = cand_dir
+            else:
+                witch_face_candidate = cand_dir
+                witch_face_timer = 0.0
+            face_dir = witch_face_dir
 
             # Map CNN pointing gestures to witch movement (with walk -> run acceleration after 1.5s)
             point_dirs = {
@@ -1078,7 +1096,7 @@ def main():
                 "POINT_BACK": "up",
             }
 
-            if detected_gesture in point_dirs and (hand_side == "RIGHT" or hand_side == "NONE"):
+            if detected_gesture in point_dirs:
                 if detected_gesture == last_point_gesture:
                     point_hold_time += dt
                 else:
