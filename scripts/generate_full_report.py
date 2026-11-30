@@ -27,8 +27,8 @@ import torch.nn.functional as F
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
-from adversarial_attack import evaluate_rq1
-from temporal_defense import TemporalSmoothingDefense
+from src.adversarial_attack import evaluate_rq1
+from src.temporal_defense import TemporalSmoothingDefense
 
 DATA_DIR = PROJECT_ROOT / "data" / "gestures"
 PT_MODEL_PATH = PROJECT_ROOT / "models" / "gesture_cnn.pt"
