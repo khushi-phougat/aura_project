@@ -1,0 +1,48 @@
+[
+  {
+    "timestamp": "2026-11-30 21:12:08",
+    "mode": "Normal",
+    "attack": "None",
+    "epsilon": 0.0,
+    "emotion": "neutral",
+    "gesture": "NONE",
+    "cat_action": "dead",
+    "witch_action": "idle-southeast",
+    "note": "wrong gesture detected"
+  },
+  {
+    "timestamp": "2026-11-30 21:12:28",
+    "mode": "Normal",
+    "attack": "None",
+    "epsilon": 0.0,
+    "emotion": "neutral",
+    "gesture": "NONE",
+    "cat_action": "run",
+    "witch_action": "idle-down",
+    "note": "mood contagion"
+  },
+  {
+    "timestamp": "2026-11-30 21:12:54",
+    "mode": "Normal",
+    "attack": "None",
+    "epsilon": 0.0,
+    "emotion": "neutral",
+    "gesture": "NONE",
+    "cat_action": "jump_fall",
+    "witch_action": "idle-down",
+    "note": "wrong gesture"
+  },
+  {
+    "timestamp": "2026-11-30 21:19:18",
+    "mode": "Normal",
+    "category": "Gesture Recognition",
+    "sub_reason": "Misclassified",
+    "attack": "None",
+    "epsilon": 0.0,
+    "emotion": "neutral",
+    "gesture": "NONE",
+    "cat_action": "jump_fall",
+    "witch_action": "idle-down",
+    "note": "(no note)"
+  }
+]

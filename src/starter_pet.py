@@ -579,6 +579,17 @@ def main():
     cat_mind = CatMindLLM(persona="cat")
     witch_mind = CatMindLLM(persona="witch") if witch is not None else None
     thought_font = pygame.font.SysFont("consolas", 12, bold=True)
+    incident_step = 0  # 0=off, 1=category, 2=sub_reason, 3=expected, 4=note
+    incident_cat = ""
+    incident_sub = ""
+    incident_expected = ""
+    incident_note = ""
+    INCIDENT_MENU = {
+        "1": ("Gesture Recognition", ["Misclassified", "Not Detected", "Delayed / Flickering"]),
+        "2": ("Wrong Pet Action", ["Wrong Cat Action", "Wrong Witch Action", "Ignored Feedback"]),
+        "3": ("Expression Detection", ["Wrong Emotion", "Stuck / Not Updating"]),
+        "4": ("Spatial / Movement", ["Wrong Direction", "Didn't Stop at Edge"]),
+    }
 
     print("=" * 65)
     print("AURA AUTONOMOUS PET RUNTIME INITIALIZED:")
@@ -636,7 +647,83 @@ def main():
                         brain_box.log_event(f"Temporal Defense {status_str} (5-frame)")
                         chat_box.add_message("System", f"🛡️ Temporal Defense {status_str}", "happy" if def_state else "neutral")
                         continue
+                    elif action == "REPORT_ISSUE":
+                        incident_step = 1
+                        incident_cat = ""
+                        incident_sub = ""
+                        incident_expected = ""
+                        incident_note = ""
+                        continue
             elif event.type == pygame.KEYDOWN:
+                if incident_step > 0:
+                    if event.key == pygame.K_ESCAPE:
+                        incident_step = 0
+                        incident_expected = ""
+                        incident_note = ""
+                    elif incident_step == 1 and event.unicode in INCIDENT_MENU:
+                        incident_cat = event.unicode
+                        incident_step = 2
+                    elif incident_step == 2 and event.unicode.isdigit():
+                        subs = INCIDENT_MENU[incident_cat][1]
+                        idx_s = int(event.unicode) - 1
+                        if 0 <= idx_s < len(subs):
+                            incident_sub = subs[idx_s]
+                            incident_step = 3
+                    elif incident_step == 3:
+                        if event.key == pygame.K_RETURN:
+                            incident_step = 4
+                        elif event.key == pygame.K_BACKSPACE:
+                            incident_expected = incident_expected[:-1]
+                        elif event.unicode and event.unicode.isprintable() and len(incident_expected) < 40:
+                            incident_expected += event.unicode
+                    elif incident_step == 4:
+                        if event.key == pygame.K_RETURN:
+                            import json as _json
+                            from datetime import datetime as _dt
+                            mode_str = (
+                                "Attack + Defense" if (fgsm_attack.active and temporal_defense.active)
+                                else ("Attack Only" if fgsm_attack.active else "Normal")
+                            )
+                            cat_name = INCIDENT_MENU[incident_cat][0]
+                            actual_val = (
+                                detected_gesture if incident_cat == "1"
+                                else (f"Cat:{current_animation}/Witch:{witch.current_animation if witch else 'N/A'}" if incident_cat == "2"
+                                else (observed_emotion if incident_cat == "3"
+                                else (witch.current_animation if witch else current_animation)))
+                            )
+                            entry = {
+                                "timestamp": _dt.now().strftime("%Y-%m-%d %H:%M:%S"),
+                                "mode": mode_str,
+                                "category": cat_name,
+                                "sub_reason": incident_sub,
+                                "expected": incident_expected.strip() or "(unspecified)",
+                                "actual": actual_val,
+                                "attack": fgsm_attack.attack_name if fgsm_attack.active else "None",
+                                "epsilon": round(fgsm_attack.epsilon, 3) if fgsm_attack.active else 0.0,
+                                "emotion": observed_emotion,
+                                "gesture": detected_gesture,
+                                "cat_action": current_animation,
+                                "witch_action": witch.current_animation if witch is not None else "N/A",
+                                "note": incident_note.strip() or "(no note)",
+                            }
+                            inc_path = Path(__file__).resolve().parent.parent / "data" / "incident_log.json"
+                            inc_path.parent.mkdir(parents=True, exist_ok=True)
+                            try:
+                                existing = _json.loads(inc_path.read_text(encoding="utf-8")) if inc_path.exists() else []
+                            except Exception:
+                                existing = []
+                            existing.append(entry)
+                            inc_path.write_text(_json.dumps(existing, indent=2), encoding="utf-8")
+                            brain_box.log_event(f"Issue: {cat_name[:12]} ({mode_str})")
+                            chat_box.add_message("System", f"📝 Logged [{mode_str}] {cat_name}: exp={entry['expected']} vs got={actual_val}", "neutral")
+                            incident_step = 0
+                            incident_expected = ""
+                            incident_note = ""
+                        elif event.key == pygame.K_BACKSPACE:
+                            incident_note = incident_note[:-1]
+                        elif event.unicode and event.unicode.isprintable() and len(incident_note) < 80:
+                            incident_note += event.unicode
+                    continue
                 # Chat Box priority if typing
                 if chat_box.active or (event.key == pygame.K_t and not chat_box.active):
                     if chat_box.handle_keydown(
@@ -652,6 +739,11 @@ def main():
                     running = False
                 elif event.key == pygame.K_h:
                     brain_box.toggle_visibility()
+                elif event.key == pygame.K_b:
+                    incident_step = 1
+                    incident_cat = ""
+                    incident_sub = ""
+                    incident_note = ""
 
                 # Reward & Punish Controls (Keyboard backup for thumbs up / thumbs down)
                 elif event.key == pygame.K_SPACE:
@@ -780,10 +872,8 @@ def main():
                     brain_box.log_event("Bandit Policies Reset (Cat & Witch)")
                     chat_box.add_message("System", "🔄 Learned preferences reset to baseline blank slate.", "neutral")
                 elif event.key == pygame.K_e:
-                    report_file = temporal_defense.export_benchmark_report(epsilon=fgsm_attack.epsilon)
-                    report_name = Path(report_file).name
                     brain_box.log_event("Exporting full report + graphs...")
-                    chat_box.add_message("System", f"📄 Saved {report_name} & generating full_evaluation_report.md + graphs...", "happy")
+                    chat_box.add_message("System", "📄 Generating full_evaluation_report.md + timestamped report & graphs...", "happy")
 
                     def _run_full_report():
                         import subprocess
@@ -1130,8 +1220,11 @@ def main():
             if cat_status == "ACTIVE" and emotion_overlay == "NONE":
                 active_gesture_handled = True
                 if hand_side == "LEFT" or witch is None:
-                    # Reinforce Cat bandit only
+                    # Reinforce Cat bandit (+ contagion spillover to Witch)
                     bandit.update_reward(1.0, context=observed_emotion, action=current_animation)
+                    if witch is not None:
+                        witch_bandit.update_reward(0.25, context=observed_emotion, action=witch_action_label)
+                        witch.set_mood_tint((255, 245, 190))
                     speech_ai.on_reward_received(1.0, observed_emotion, current_animation)
                     cat_mind.request_thought(
                         emotion=observed_emotion,
@@ -1146,8 +1239,10 @@ def main():
                     brain_box.last_input = "Thumb Up -> Cat (+1)"
                     brain_box.log_event(f"Cat Reward (+1): {current_animation} on {observed_emotion}")
                 elif hand_side == "RIGHT" and witch is not None:
-                    # Reinforce Witch bandit only
+                    # Reinforce Witch bandit (+ contagion spillover to Cat)
                     witch_bandit.update_reward(1.0, context=observed_emotion, action=witch_action_label)
+                    bandit.update_reward(0.25, context=observed_emotion, action=current_animation)
+                    pet.set_mood_tint((255, 245, 190))
                     witch.set_mood_tint((255, 235, 120))
                     if not witch_jumping:
                         witch_jumping = True
@@ -1167,8 +1262,11 @@ def main():
             if cat_status == "ACTIVE" and emotion_overlay == "NONE":
                 active_gesture_handled = True
                 if hand_side == "LEFT" or witch is None:
-                    # Penalize Cat bandit only
+                    # Penalize Cat bandit (+ contagion spillover to Witch)
                     bandit.update_reward(-1.0, context=observed_emotion, action=current_animation)
+                    if witch is not None:
+                        witch_bandit.update_reward(-0.25, context=observed_emotion, action=witch_action_label)
+                        witch.set_mood_tint((255, 190, 190))
                     speech_ai.on_reward_received(-1.0, observed_emotion, current_animation)
                     cat_mind.request_thought(
                         emotion=observed_emotion,
@@ -1183,8 +1281,10 @@ def main():
                     brain_box.last_input = "Thumb Down -> Cat (-1)"
                     brain_box.log_event(f"Cat Punish (-1): {current_animation} on {observed_emotion}")
                 elif hand_side == "RIGHT" and witch is not None:
-                    # Penalize Witch bandit only
+                    # Penalize Witch bandit (+ contagion spillover to Cat)
                     witch_bandit.update_reward(-1.0, context=observed_emotion, action=witch_action_label)
+                    bandit.update_reward(-0.25, context=observed_emotion, action=current_animation)
+                    pet.set_mood_tint((255, 190, 190))
                     witch.set_mood_tint((255, 120, 120))
                     if witch_mind is not None:
                         witch_mind.request_thought(
@@ -1486,6 +1586,29 @@ def main():
         if emotion_overlay != "NONE":
             o_surf = hud_font.render(f"Reaction: {emotion_overlay} ({overlay_timer:3.1f}s)", True, (0, 0, 0))
             screen.blit(o_surf, (cam_x + 12, cam_y + 76))
+
+        if incident_step > 0:
+            bar_rect = pygame.Rect(cam_x + 12, cam_y + cam_h - 62, cam_w - 24, 34)
+            pygame.draw.rect(screen, (15, 23, 42), bar_rect, border_radius=6)
+            pygame.draw.rect(screen, (248, 113, 113), bar_rect, width=2, border_radius=6)
+            if incident_step == 1:
+                prompt_txt = "What went wrong? [1]Gesture [2]Action [3]Expression [4]Spatial (Esc=Cancel)"
+            elif incident_step == 2:
+                subs = INCIDENT_MENU[incident_cat][1]
+                opts = " ".join(f"[{i+1}]{s}" for i, s in enumerate(subs))
+                prompt_txt = f"{INCIDENT_MENU[incident_cat][0]}: {opts} (Esc=Cancel)"
+            elif incident_step == 3:
+                exp_label = (
+                    f"Expected gesture (got {detected_gesture})" if incident_cat == "1"
+                    else (f"Expected action (got {current_animation})" if incident_cat == "2"
+                    else (f"Expected emotion (got {observed_emotion})" if incident_cat == "3"
+                    else "Expected movement/direction"))
+                )
+                prompt_txt = f"{exp_label} (Enter=Next): {incident_expected}_"
+            else:
+                prompt_txt = f"Note for {incident_sub} (Enter=Save): {incident_note}_"
+            p_surf = hud_font.render(prompt_txt, True, (255, 255, 255))
+            screen.blit(p_surf, (bar_rect.x + 10, bar_rect.y + 10))
 
         # FGSM Attack Overlay (red border, noise meter, confusion indicator, defense status)
         fgsm_attack.draw_attack_overlay(

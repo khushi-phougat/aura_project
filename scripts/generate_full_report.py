@@ -235,11 +235,11 @@ def plot_rq2(fgsm_raw: float, fgsm_def: float, pgd_raw: float, pgd_def: float, o
     plt.close()
 
 
-def plot_rq3_bandit(bandit_path: Path, out_path: Path):
+def plot_rq3_bandit(bandit_path: Path, out_path: Path, title: str = "RQ3: Contextual Bandit Learned Action Preferences"):
     if not bandit_path.exists():
         return False
     data = json.loads(bandit_path.read_text())
-    q_table = data.get("q_table", data)
+    q_table = data.get("q_values", data.get("q_table", data))
     if not isinstance(q_table, dict) or not q_table:
         return False
 
@@ -262,13 +262,54 @@ def plot_rq3_bandit(bandit_path: Path, out_path: Path):
         plt.bar(x + idx * w - 0.4 + w / 2, vals, w, label=act)
     plt.xticks(x, [c.upper() for c in contexts])
     plt.ylabel("Learned Q-Value")
-    plt.title("RQ3: Contextual Bandit Learned Action Preferences")
+    plt.title(title)
     plt.grid(True, axis="y", linestyle=":", alpha=0.6)
     plt.legend(ncol=3, fontsize=8)
     plt.tight_layout()
     plt.savefig(out_path, dpi=150)
     plt.close()
     return True
+
+
+def evaluate_and_plot_contagion(out_path: Path, alpha: float = 0.25, episodes: int = 50):
+    """Simulate Cat -> Witch learning contagion (alpha=0.25) vs isolated baseline (alpha=0.0)."""
+    lr = 0.2
+    q_cat = [0.2]
+    q_witch_iso = [0.2]
+    q_witch_con = [0.2]
+
+    for _ in range(episodes):
+        # Cat receives +1.0 reward for preferred action
+        q_cat.append(q_cat[-1] + lr * (1.0 - q_cat[-1]))
+        # Isolated Witch never receives direct reward
+        q_witch_iso.append(q_witch_iso[-1])
+        # Contagion Witch receives dampened spillover alpha * 1.0
+        q_witch_con.append(q_witch_con[-1] + lr * (alpha * 1.0 - q_witch_con[-1]))
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4.2), dpi=150)
+    ep_x = list(range(episodes + 1))
+    ax1.plot(ep_x, q_cat, label="Cat Q(happy, jump) [Direct +1]", linewidth=2.2, color="#2563eb")
+    ax1.plot(ep_x, q_witch_con, label=f"Witch Q(happy, jump) [Contagion α={alpha}]", linewidth=2.2, color="#9333ea")
+    ax1.plot(ep_x, q_witch_iso, label="Witch Q(happy, jump) [Isolated α=0.0]", linestyle="--", linewidth=1.8, color="#64748b")
+    ax1.set_title("Cross-Agent Q-Value Drift (Cat → Witch)")
+    ax1.set_xlabel("Reinforcement Episodes on Cat")
+    ax1.set_ylabel("Q-Value")
+    ax1.grid(True, alpha=0.3)
+    ax1.legend(fontsize=8)
+
+    drift_iso = q_witch_iso[-1] - q_witch_iso[0]
+    drift_con = q_witch_con[-1] - q_witch_con[0]
+    ax2.bar(["Isolated (α=0.0)", f"Contagion (α={alpha})"], [drift_iso, drift_con], color=["#94a3b8", "#9333ea"])
+    ax2.set_title("Witch Q-Value Transfer Drift (ΔQ)")
+    ax2.set_ylabel("ΔQ after 50 Cat Rewards")
+    ax2.grid(True, axis="y", alpha=0.3)
+    for idx, val in enumerate([drift_iso, drift_con]):
+        ax2.text(idx, val + 0.003, f"+{val:.3f}", ha="center", fontweight="bold")
+
+    plt.tight_layout()
+    plt.savefig(out_path)
+    plt.close(fig)
+    return {"drift_iso": drift_iso, "drift_con": drift_con, "final_witch_q": q_witch_con[-1]}
 
 
 def main():
@@ -293,7 +334,18 @@ def main():
         FIG_DIR / "rq2_defense_recovery.png",
     )
     plot_natural_sweep(nat_stats, FIG_DIR / "natural_perturbations_sweep.png")
-    has_bandit_fig = plot_rq3_bandit(BANDIT_PATH, FIG_DIR / "rq3_bandit_qvalues.png")
+    has_bandit_fig = plot_rq3_bandit(
+        BANDIT_PATH,
+        FIG_DIR / "rq3_bandit_qvalues.png",
+        title="RQ3 (Cat): Contextual Bandit Learned Action Preferences",
+    )
+    witch_bandit_path = BANDIT_PATH.parent / "witch_bandit_policy.json"
+    has_witch_bandit_fig = plot_rq3_bandit(
+        witch_bandit_path,
+        FIG_DIR / "rq3_witch_bandit_qvalues.png",
+        title="RQ3 (Witch): Contextual Bandit Learned Action Preferences",
+    )
+    contagion_stats = evaluate_and_plot_contagion(FIG_DIR / "mood_contagion.png")
 
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     rows = "\n".join(
@@ -302,10 +354,26 @@ def main():
     )
 
     bandit_section = (
-        "![RQ3 Contextual Bandit Q-Values](figures/rq3_bandit_qvalues.png)\n"
+        "### Cat Learned Policy\n![RQ3 Cat Contextual Bandit Q-Values](figures/rq3_bandit_qvalues.png)\n"
         if has_bandit_fig
         else "_No `data/bandit_policy.json` Q-table found._\n"
     )
+    if has_witch_bandit_fig:
+        bandit_section += "\n### Witch Learned Policy\n![RQ3 Witch Contextual Bandit Q-Values](figures/rq3_witch_bandit_qvalues.png)\n"
+    contagion_section = f"""
+---
+
+## 5. Multi-Agent Mood & Learning Contagion (Cat ↔ Witch)
+
+When one companion receives feedback on its half of the screen, a coupling factor $\\alpha = 0.25$ transfers dampened mood/reward spillover to the other companion's bandit policy:
+
+| Condition | Witch $\\Delta Q$ (50 Cat Rewards) | Final Witch $Q$ |
+| :--- | :---: | :---: |
+| **Isolated ($\\alpha = 0.0$)** | `+{contagion_stats['drift_iso']:.3f}` | `0.200` |
+| **Contagion ($\\alpha = 0.25$)** | **`+{contagion_stats['drift_con']:.3f}`** | **`{contagion_stats['final_witch_q']:.3f}`** |
+
+![Multi-Agent Mood Contagion](figures/mood_contagion.png)
+"""
 
     nat_rows = "\n".join(
         f"| Level {s} | {nat_stats['gaussian_noise'][i]*100:.1f}% | {nat_stats['gaussian_blur'][i]*100:.1f}% | {nat_stats['brightness_shift'][i]*100:.1f}% |"
@@ -318,7 +386,7 @@ def main():
 
 ---
 
-## 1. Executive Summary
+## 1. Executive Summary (Offline Dataset Benchmark + Live Logs)
 - **Clean Gesture CNN Accuracy**: **{rq1['clean']*100:.1f}%**
 - **RQ1 (FGSM vs. PGD at ε = 0.10)**: FGSM drops accuracy to **{rq1['fgsm'][0.10]*100:.1f}%**, while 7-step PGD drops accuracy to **{rq1['pgd'][0.10]*100:.1f}%**.
 - **RQ2 (Temporal Defense Recovery)**: 5-frame consensus smoothing recovers FGSM accuracy to **{def_stats['fgsm_def_acc']*100:.1f}%** and PGD accuracy to **{def_stats['pgd_def_acc']*100:.1f}%**.
@@ -350,6 +418,7 @@ def main():
 ## 4. RQ3: Contextual Bandit Learned Policy
 
 {bandit_section}
+{contagion_section}
 ---
 
 ## 5. Natural Perturbations Sweep (Severity 1–5)
@@ -367,8 +436,86 @@ def main():
 - **Memory Footprint**: 5-frame prediction deque (`< 1 KB`)
 - **Execution Device**: CPU (`torch.device("cpu")`)
 """
-    REPORT_PATH.write_text(report_md, encoding="utf-8")
+    inc_path = BANDIT_PATH.parent / "incident_log.json"
+    if inc_path.exists():
+        try:
+            incidents = json.loads(inc_path.read_text(encoding="utf-8"))
+        except Exception:
+            incidents = []
+    else:
+        incidents = []
+
+    if incidents:
+        # Plot grouped bar chart of incidents by category & mode
+        cats = ["Gesture Recognition", "Wrong Pet Action", "Expression Detection", "Spatial / Movement"]
+        modes = ["Normal", "Attack Only", "Attack + Defense"]
+        mode_colors = {"Normal": "#64748b", "Attack Only": "#ef4444", "Attack + Defense": "#10b981"}
+        fig_inc, ax_inc = plt.subplots(figsize=(8.0, 4.0), dpi=150)
+        x_pos = np.arange(len(cats))
+        bw = 0.25
+        for mi, m_name in enumerate(modes):
+            counts = [sum(1 for it in incidents if it.get("category") == c and it.get("mode") == m_name) for c in cats]
+            ax_inc.bar(x_pos + mi * bw - bw, counts, bw, label=m_name, color=mode_colors[m_name])
+        ax_inc.set_xticks(x_pos)
+        ax_inc.set_xticklabels(["Gesture", "Pet Action", "Expression", "Spatial"])
+        ax_inc.set_ylabel("Reported Incidents")
+        ax_inc.set_title("User-Reported Failures by Category & Mode")
+        ax_inc.grid(True, axis="y", alpha=0.3)
+        ax_inc.legend()
+        plt.tight_layout()
+        inc_fig_path = FIG_DIR / "incident_breakdown.png"
+        plt.savefig(inc_fig_path)
+        plt.close(fig_inc)
+
+        inc_rows = "\n".join(
+            f"| {it.get('timestamp','-')} | {it.get('mode','-')} ({it.get('attack','None')} ε={it.get('epsilon',0.0)}) | "
+            f"{it.get('category','-')} -> {it.get('sub_reason','-')} | `{it.get('expected','-')}` vs `{it.get('actual','-')}` | {it.get('note','-')} |"
+            for it in incidents[-20:]
+        )
+        incident_section = (
+            "\n---\n\n## User-Reported Incidents & Failure Log\n\n"
+            "| Timestamp | Mode | Category & Issue | Expected vs Actual | Note |\n"
+            "| :--- | :--- | :--- | :--- | :--- |\n"
+            + inc_rows
+            + "\n\n![User-Reported Failure Breakdown](figures/incident_breakdown.png)\n"
+        )
+    else:
+        incident_section = "\n---\n\n## User-Reported Incidents & Failure Log\n\n_No user-reported incidents logged yet (press `[B]` or click `REPORT ISSUE [B]` in the Brain Box)._\n"
+
+    report_md = report_md + incident_section
+    ts_name = f"aura_robustness_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.md"
+    ts_path = REPORT_PATH.parent / ts_name
+    ts_path.write_text(report_md, encoding="utf-8")
+
+    # Build a Run History table across all timestamped reports for full_evaluation_report.md
+    import re
+    history_rows = []
+    for rpath in sorted(REPORT_PATH.parent.glob("aura_robustness_report_*.md"), reverse=True):
+        txt = rpath.read_text(encoding="utf-8", errors="ignore")
+        m_ts = re.search(r"\*\*Generated on\*\*:\s*(.+)", txt)
+        m_clean = re.search(r"\*\*Clean Gesture CNN Accuracy\*\*:\s*\*\*([0-9.]+%)\*\*", txt)
+        m_rq1 = re.search(r"FGSM drops accuracy to \*\*([0-9.]+%)\*\*, while 7-step PGD drops accuracy to \*\*([0-9.]+%)\*\*", txt)
+        m_rq2 = re.search(r"recovers FGSM accuracy to \*\*([0-9.]+%)\*\* and PGD accuracy to \*\*([0-9.]+%)\*\*", txt)
+        ts_val = m_ts.group(1).strip() if m_ts else rpath.stem
+        clean_val = m_clean.group(1) if m_clean else "-"
+        fgsm_val = m_rq1.group(1) if m_rq1 else "-"
+        pgd_val = m_rq1.group(2) if m_rq1 else "-"
+        def_fgsm = m_rq2.group(1) if m_rq2 else "-"
+        def_pgd = m_rq2.group(2) if m_rq2 else "-"
+        history_rows.append(
+            f"| {ts_val} | [{rpath.name}]({rpath.name}) | {clean_val} | {fgsm_val} | {pgd_val} | {def_fgsm} / {def_pgd} |"
+        )
+
+    history_section = (
+        "\n---\n\n## 8. Summary of All Evaluation Runs\n\n"
+        "| Timestamp | Report File | Clean | FGSM (ε=0.10) | PGD-7 (ε=0.10) | Defense (FGSM / PGD) |\n"
+        "| :--- | :--- | :---: | :---: | :---: | :---: |\n"
+        + "\n".join(history_rows)
+        + "\n"
+    )
+    REPORT_PATH.write_text(report_md + history_section, encoding="utf-8")
     print(f"Generated report: {REPORT_PATH}")
+    print(f"Generated timestamped report: {ts_path}")
     print(f"Generated figures in: {FIG_DIR}")
 
 

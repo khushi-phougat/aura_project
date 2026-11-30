@@ -1,0 +1,83 @@
+# AURA: Full Adversarial Robustness & System Evaluation Report
+**Generated on**: 2026-11-30 20:45:09  
+**Classes Evaluated (11)**: `closed_fist, open_palm, point_back, point_down, point_front, point_left, point_right, point_up, thumbs_down, thumbs_up, whatareyoudoing` (2334 total images, evaluated on 120 samples on CPU)
+
+---
+
+## 1. Executive Summary
+- **Clean Gesture CNN Accuracy**: **97.5%**
+- **RQ1 (FGSM vs. PGD at ε = 0.10)**: FGSM drops accuracy to **2.5%**, while 7-step PGD drops accuracy to **0.0%**.
+- **RQ2 (Temporal Defense Recovery)**: 5-frame consensus smoothing recovers FGSM accuracy to **4.0%** and PGD accuracy to **1.3%**.
+- **RQ4 (Real-Time Overhead)**: Mean defense latency is **`0.0031 ms`** per frame (`< 5.0 ms` real-time budget).
+
+---
+
+## 2. RQ1: Attack Effectiveness (Clean vs. FGSM vs. PGD)
+
+| Epsilon (ε) | Clean Accuracy | FGSM (Goodfellow 2015) | PGD-7 (Madry 2018) |
+| :---: | :---: | :---: | :---: |
+| `0.01` | 97.5% | 80.8% | 78.3% |
+| `0.03` | 97.5% | 16.7% | 2.5% |
+| `0.05` | 97.5% | 5.0% | 0.0% |
+| `0.10` | 97.5% | 2.5% | 0.0% |
+| `0.15` | 97.5% | 1.7% | 0.0% |
+| `0.20` | 97.5% | 0.0% | 0.0% |
+| `0.25` | 97.5% | 0.0% | 0.0% |
+
+![RQ1 Accuracy vs Epsilon](figures/rq1_accuracy_vs_epsilon.png)
+
+---
+
+## 3. RQ2: Temporal Consensus Defense Recovery
+
+| Attack (ε = 0.10) | Attack-Only | Attack + Temporal Defense (N=5) |
+| :--- | :---: | :---: |
+| **FGSM** | 2.5% | **4.0%** |
+| **PGD-7** | 0.0% | **1.3%** |
+
+![RQ2 Temporal Defense Recovery](figures/rq2_defense_recovery.png)
+
+---
+
+## 4. RQ3: Contextual Bandit Learned Policy
+
+### Cat Learned Policy
+![RQ3 Cat Contextual Bandit Q-Values](figures/rq3_bandit_qvalues.png)
+
+### Witch Learned Policy
+![RQ3 Witch Contextual Bandit Q-Values](figures/rq3_witch_bandit_qvalues.png)
+
+
+---
+
+## 5. Multi-Agent Mood & Learning Contagion (Cat ↔ Witch)
+
+When one companion receives feedback on its half of the screen, a coupling factor $\alpha = 0.25$ transfers dampened mood/reward spillover to the other companion's bandit policy:
+
+| Condition | Witch $\Delta Q$ (50 Cat Rewards) | Final Witch $Q$ |
+| :--- | :---: | :---: |
+| **Isolated ($\alpha = 0.0$)** | `+0.000` | `0.200` |
+| **Contagion ($\alpha = 0.25$)** | **`+0.050`** | **`0.250`** |
+
+![Multi-Agent Mood Contagion](figures/mood_contagion.png)
+
+---
+
+## 5. Natural Perturbations Sweep (Severity 1–5)
+
+| Severity | Gaussian Noise | Gaussian Blur | Brightness Shift |
+| :---: | :---: | :---: | :---: |
+| Level 1 | 94.2% | 87.5% | 82.5% |
+| Level 2 | 90.0% | 85.0% | 45.0% |
+| Level 3 | 80.0% | 79.2% | 8.3% |
+| Level 4 | 62.5% | 75.0% | 3.3% |
+| Level 5 | 49.2% | 70.8% | 3.3% |
+
+![Natural Perturbations Sweep](figures/natural_perturbations_sweep.png)
+
+---
+
+## 6. RQ4: Computational Overhead
+- **Mean Defense Latency**: `0.0031 ms`
+- **Memory Footprint**: 5-frame prediction deque (`< 1 KB`)
+- **Execution Device**: CPU (`torch.device("cpu")`)

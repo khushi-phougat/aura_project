@@ -54,6 +54,7 @@ class BrainBox:
 
         # Defense Button Hitbox (stored for mouse click hit testing)
         self.defense_btn_rect: Optional[pygame.Rect] = None
+        self.report_btn_rect: Optional[pygame.Rect] = None
 
         # Palette
         self.BG_COLOR = (0, 0, 0, 240)
@@ -82,6 +83,9 @@ class BrainBox:
         if self.defense_btn_rect and self.defense_btn_rect.collidepoint(local_x, local_y):
             self.needs_redraw = True
             return "TOGGLE_DEFENSE"
+        if self.report_btn_rect and self.report_btn_rect.collidepoint(local_x, local_y):
+            self.needs_redraw = True
+            return "REPORT_ISSUE"
         return None
 
     def log_event(self, description: str):
@@ -355,6 +359,16 @@ class BrainBox:
         surf.blit(lbl_f2, (x_pad, y_footer + 14))
         surf.blit(lbl_f3, (x_pad, y_footer + 28))
         surf.blit(lbl_f4, (x_pad, y_footer + 42))
+
+        # Report Issue Button (always visible above closing border)
+        rep_w = self.WIDTH - (2 * x_pad)
+        rep_h = 22
+        rep_y = self.screen_height - 46
+        self.report_btn_rect = pygame.Rect(x_pad, rep_y, rep_w, rep_h)
+        pygame.draw.rect(surf, (185, 28, 28, 220), self.report_btn_rect, border_radius=5)
+        pygame.draw.rect(surf, (248, 113, 113), self.report_btn_rect, width=1, border_radius=5)
+        rep_lbl = self.font_bold.render("REPORT ISSUE [B]", True, (255, 255, 255))
+        surf.blit(rep_lbl, (x_pad + (rep_w - rep_lbl.get_width()) // 2, rep_y + 4))
 
         close_surf = self.font_title.render("└───────────────────────────┘", True, self.HEADER_COLOR)
         surf.blit(close_surf, (x_pad - 4, self.screen_height - 22))

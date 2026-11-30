@@ -30,10 +30,10 @@
     },
     "neutral": {
       "idle": 0.10714285714285712,
-      "walk": -0.0625,
+      "walk": -0.1,
       "run": 0.03999999999999998,
-      "jump_fall": 0.35,
-      "slide": 0.23125000000000007
+      "jump_fall": 0.2096774193548387,
+      "slide": 0.19000000000000006
     }
   },
   "action_counts": {
@@ -67,12 +67,12 @@
     },
     "neutral": {
       "idle": 14,
-      "walk": 8,
+      "walk": 10,
       "run": 5,
-      "jump_fall": 10,
-      "slide": 32
+      "jump_fall": 31,
+      "slide": 35
     }
   },
-  "total_decisions": 7,
+  "total_decisions": 3,
   "total_rewards": 2
 }
