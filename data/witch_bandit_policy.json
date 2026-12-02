@@ -25,10 +25,10 @@
       "jump": 0.2
     },
     "neutral": {
-      "idle": -0.21467391304347833,
+      "idle": -0.2985436893203884,
       "walk": 0.2,
       "run": 0.2,
-      "jump": 0.2
+      "jump": -1.0
     }
   },
   "action_counts": {
@@ -57,12 +57,12 @@
       "jump": 0
     },
     "neutral": {
-      "idle": 92,
+      "idle": 103,
       "walk": 0,
       "run": 0,
-      "jump": 0
+      "jump": 1
     }
   },
-  "total_decisions": 0,
-  "total_rewards": 5
+  "total_decisions": 36,
+  "total_rewards": 12
 }

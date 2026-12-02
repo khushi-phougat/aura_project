@@ -497,7 +497,7 @@ When one companion receives feedback on its half of the screen, a coupling facto
                 f"- **Session Snapshot**: {ls.get('timestamp', '-')} | **FPS**: `{ls.get('fps', 0)}`\n"
                 f"- **Attack**: `{ls.get('attack_name', 'None')}` (Active: `{ls.get('attack_active', False)}`, ε=`{ls.get('epsilon', 0.0)}`)\n"
                 f"- **Temporal Defense**: Active=`{ls.get('defense_active', False)}` | "
-                f"Attacked Acc=`{ds.get('attack_acc', 0.0)*100:.1f}%` | Defended Acc=`{ds.get('defended_acc', 0.0)*100:.1f}%` | "
+                f"Attacked Acc=`{ds.get('attack_only_acc', ds.get('attack_acc', 0.0)):.1f}%` | Defended Acc=`{ds.get('defended_acc', 0.0):.1f}%` | "
                 f"Blocked=`{ds.get('attacks_blocked', 0)}`\n"
                 f"- **Bandit Decisions / Rewards**: Cat=`{ls.get('cat_decisions', 0)} / {ls.get('cat_rewards', 0)}` | "
                 f"Witch=`{ls.get('witch_decisions', 0)} / {ls.get('witch_rewards', 0)}`\n"
@@ -507,8 +507,14 @@ When one companion receives feedback on its half of the screen, a coupling facto
             live_section = ""
 
     report_md = report_md + live_section + incident_section
-    ts_name = f"aura_robustness_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.md"
+    ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+    ts_name = f"aura_robustness_report_{ts_str}.md"
     ts_path = REPORT_PATH.parent / ts_name
+    ts_fig_dir = FIG_DIR / ts_str
+    ts_fig_dir.mkdir(parents=True, exist_ok=True)
+    import shutil
+    for png in FIG_DIR.glob("*.png"):
+        shutil.copy2(png, ts_fig_dir / png.name)
 
     # Current-run-only report for aura_robustness_report_<timestamp>.md
     ls_data = {}
@@ -521,15 +527,15 @@ When one companion receives feedback on its half of the screen, a coupling facto
     ds = ls_data.get("defense_stats", {})
     eps_live = ls_data.get("epsilon", 0.0)
     atk_name = ls_data.get("attack_name", "None")
-    atk_acc = ds.get("attack_acc", 0.0) * 100.0
-    def_acc = ds.get("defended_acc", 0.0) * 100.0
+    atk_acc = ds.get("attack_only_acc", ds.get("attack_acc", 0.0))
+    def_acc = ds.get("defended_acc", 0.0)
     delta_acc = def_acc - atk_acc
-    atk_frames = ds.get("attack_frames", 0)
-    def_frames = ds.get("defended_frames", 0)
+    atk_frames = ds.get("attack_frames", ds.get("total_attack_frames", 0))
+    def_frames = ds.get("defended_frames", ds.get("total_defended_frames", 0))
     atk_correct = ds.get("attack_correct", 0)
     def_correct = ds.get("defended_correct", 0)
     blocked = ds.get("attacks_blocked", 0)
-    mean_lat = ds.get("mean_latency_ms", 0.0)
+    mean_lat = ds.get("latency_ms", ds.get("mean_latency_ms", 0.0))
 
     run_incidents = [it for it in incidents if not session_start or it.get("timestamp", "") >= session_start]
     if run_incidents:
@@ -577,7 +583,7 @@ When one companion receives feedback on its half of the screen, a coupling facto
         f"{bandit_section}\n"
         + run_inc_section
     )
-    ts_path.write_text(run_only_md, encoding="utf-8")
+    ts_path.write_text(run_only_md.replace("](figures/", f"](figures/{ts_str}/"), encoding="utf-8")
 
     # Build a Run History table across all timestamped reports for full_evaluation_report.md
     import re

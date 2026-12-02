@@ -44,5 +44,20 @@
     "cat_action": "jump_fall",
     "witch_action": "idle-down",
     "note": "(no note)"
+  },
+  {
+    "timestamp": "2026-12-02 21:59:07",
+    "mode": "Attack Only",
+    "category": "Gesture Recognition",
+    "sub_reason": "Misclassified",
+    "expected": "move down",
+    "actual": "NONE",
+    "attack": "PGD",
+    "epsilon": 0.06,
+    "emotion": "neutral",
+    "gesture": "NONE",
+    "cat_action": "jump_fall",
+    "witch_action": "idle-southwest",
+    "note": "missclassified as thumbs down"
   }
 ]
