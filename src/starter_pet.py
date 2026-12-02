@@ -515,9 +515,9 @@ def main():
         epsilon=0.15,
     )
     witch_bandit = ContextualBandit(
-        actions=["idle", "walk", "run", "jump"],
+        actions=["idle", "walk-left", "walk-right", "walk-up", "walk-down", "run-left", "run-right", "run-up", "run-down", "jump"],
         contexts=["happy", "sad", "surprised", "fearful", "neutral"],
-        epsilon=0.15,
+        epsilon=0.50,
         save_path=str(Path(__file__).parent.parent / "data" / "witch_bandit_policy.json"),
     )
 
@@ -580,8 +580,10 @@ def main():
     face_landmarks = None
 
     # FGSM / PGD Adversarial Attack & Temporal Defense modules
-    fgsm_attack = FGSMAttack(epsilon=0.06)
-    pgd_attack = PGDAttack(epsilon=0.06, steps=5)
+    pt_model_path = Path(__file__).parent.parent / "models" / "gesture_cnn.pt"
+    atk_model_arg = str(pt_model_path) if pt_model_path.exists() else None
+    fgsm_attack = FGSMAttack(epsilon=0.06, model_path=atk_model_arg)
+    pgd_attack = PGDAttack(epsilon=0.06, steps=5, model_path=atk_model_arg)
     pgd_mode = False
     fgsm_hurt_cooldown = 0.0  # cooldown to avoid spamming hurt animation
     temporal_defense = TemporalSmoothingDefense(window_size=5)
@@ -849,7 +851,7 @@ def main():
                         if fgsm_attack.active:
                             fgsm_attack.toggle()
                         pgd_mode = False
-                        fgsm_attack = FGSMAttack(epsilon=eps)
+                        fgsm_attack = FGSMAttack(epsilon=eps, model_path=atk_model_arg)
                         new_state = fgsm_attack.toggle()
                     else:
                         new_state = fgsm_attack.toggle()
@@ -1139,8 +1141,8 @@ def main():
                     witch_vy = speed
                 elif move_dir == "up":
                     witch_vy = -speed
-                witch_action_label = motion
-                witch.set_animation(f"{motion}-{move_dir}")
+                witch_action_label = f"{motion}-{move_dir}"
+                witch.set_animation(witch_action_label)
                 if witch_mind is not None:
                     witch_mind.request_thought(
                         emotion=observed_emotion,
@@ -1395,7 +1397,7 @@ def main():
                     tag = "Explore" if is_exploring else "Exploit"
                     brain_box.log_event(f"Decided: {current_animation.upper()} ({tag})")
 
-                # Witch autonomous Explore/Exploit when user is not pointing
+                # Witch autonomous Explore/Exploit (50% explore) when user is not pointing
                 if witch is not None and detected_gesture not in ("POINT_LEFT", "POINT_RIGHT", "POINT_UP", "POINT_DOWN", "POINT_FRONT", "POINT_BACK"):
                     w_chosen, w_exploring = witch_bandit.select_action(context=observed_emotion)
                     witch_action_label = w_chosen
@@ -1403,13 +1405,12 @@ def main():
                         witch_jumping = True
                         witch_jump_vy = -260.0
                         witch.set_animation("run-up", restart=True)
-                    elif w_chosen in ("walk", "run"):
-                        import random as _rand
-                        w_dir = _rand.choice(["left", "right", "up", "down"])
-                        w_spd = 140.0 if w_chosen == "run" else 90.0
+                    elif "-" in w_chosen:
+                        w_mot, w_dir = w_chosen.split("-", 1)
+                        w_spd = 140.0 if w_mot == "run" else 90.0
                         witch_vx = -w_spd if w_dir == "left" else (w_spd if w_dir == "right" else 0.0)
                         witch_vy = -w_spd if w_dir == "up" else (w_spd if w_dir == "down" else 0.0)
-                        witch.set_animation(f"{w_chosen}-{w_dir}")
+                        witch.set_animation(w_chosen)
                     else:
                         witch_vx, witch_vy = 0.0, 0.0
                         witch.set_animation(f"idle-{witch_face_dir}")
@@ -1715,6 +1716,12 @@ def main():
         pygame.display.flip()
 
     # Cleanup
+    try:
+        bandit.save_policy()
+        if witch is not None:
+            witch_bandit.save_policy()
+    except Exception:
+        pass
     try:
         speech_ai.stop()
     except Exception:
