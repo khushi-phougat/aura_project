@@ -29,11 +29,11 @@
       "slide": 0.1
     },
     "neutral": {
-      "idle": 0.10714285714285712,
+      "idle": 0.08333333333333331,
       "walk": -0.1,
       "run": 0.03999999999999998,
-      "jump_fall": 0.11874999999999997,
-      "slide": 0.13409090909090915
+      "jump_fall": 0.0852272727272727,
+      "slide": 0.08432835820895523
     }
   },
   "action_counts": {
@@ -66,13 +66,13 @@
       "slide": 0
     },
     "neutral": {
-      "idle": 14,
+      "idle": 15,
       "walk": 10,
       "run": 5,
-      "jump_fall": 40,
-      "slide": 44
+      "jump_fall": 44,
+      "slide": 67
     }
   },
-  "total_decisions": 7,
-  "total_rewards": 6
+  "total_decisions": 17,
+  "total_rewards": 5
 }

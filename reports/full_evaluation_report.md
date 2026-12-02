@@ -1,14 +1,14 @@
 # AURA: Full Adversarial Robustness & System Evaluation Report
-**Generated on**: 2026-11-30 21:13:09  
+**Generated on**: 2026-12-02 21:42:34  
 **Classes Evaluated (11)**: `closed_fist, open_palm, point_back, point_down, point_front, point_left, point_right, point_up, thumbs_down, thumbs_up, whatareyoudoing` (2334 total images, evaluated on 120 samples on CPU)
 
 ---
 
-## 1. Executive Summary
+## 1. Executive Summary (Offline Dataset Benchmark + Live Logs)
 - **Clean Gesture CNN Accuracy**: **97.5%**
 - **RQ1 (FGSM vs. PGD at ε = 0.10)**: FGSM drops accuracy to **2.5%**, while 7-step PGD drops accuracy to **0.0%**.
 - **RQ2 (Temporal Defense Recovery)**: 5-frame consensus smoothing recovers FGSM accuracy to **4.0%** and PGD accuracy to **1.3%**.
-- **RQ4 (Real-Time Overhead)**: Mean defense latency is **`0.0031 ms`** per frame (`< 5.0 ms` real-time budget).
+- **RQ4 (Real-Time Overhead)**: Mean defense latency is **`0.0030 ms`** per frame (`< 5.0 ms` real-time budget).
 
 ---
 
@@ -67,30 +67,43 @@ When one companion receives feedback on its half of the screen, a coupling facto
 
 | Severity | Gaussian Noise | Gaussian Blur | Brightness Shift |
 | :---: | :---: | :---: | :---: |
-| Level 1 | 95.0% | 87.5% | 82.5% |
+| Level 1 | 94.2% | 87.5% | 82.5% |
 | Level 2 | 90.0% | 85.0% | 45.0% |
-| Level 3 | 83.3% | 79.2% | 8.3% |
+| Level 3 | 79.2% | 79.2% | 8.3% |
 | Level 4 | 60.0% | 75.0% | 3.3% |
-| Level 5 | 51.7% | 70.8% | 3.3% |
+| Level 5 | 48.3% | 70.8% | 3.3% |
 
 ![Natural Perturbations Sweep](figures/natural_perturbations_sweep.png)
 
 ---
 
 ## 6. RQ4: Computational Overhead
-- **Mean Defense Latency**: `0.0031 ms`
+- **Mean Defense Latency**: `0.0030 ms`
 - **Memory Footprint**: 5-frame prediction deque (`< 1 KB`)
 - **Execution Device**: CPU (`torch.device("cpu")`)
 
 ---
 
+## Live Session Telemetry (Current Run)
+
+- **Session Snapshot**: 2026-12-02 21:42:23 | **FPS**: `22.2`
+- **Attack**: `PGD` (Active: `True`, ε=`0.227`)
+- **Temporal Defense**: Active=`True` | Attacked Acc=`0.0%` | Defended Acc=`8461.5%` | Blocked=`0`
+- **Bandit Decisions / Rewards**: Cat=`15 / 4` | Witch=`0 / 4`
+- **Speech Mode**: `Online`
+
+---
+
 ## User-Reported Incidents & Failure Log
 
-| Timestamp | Mode | Emotion | Gesture | Actions | Note |
-| :--- | :--- | :---: | :---: | :--- | :--- |
-| 2026-11-30 21:12:08 | Normal (None ε=0.0) | neutral | NONE | Cat: dead / Witch: idle-southeast | wrong gesture detected |
-| 2026-11-30 21:12:28 | Normal (None ε=0.0) | neutral | NONE | Cat: run / Witch: idle-down | mood contagion |
-| 2026-11-30 21:12:54 | Normal (None ε=0.0) | neutral | NONE | Cat: jump_fall / Witch: idle-down | wrong gesture |
+| Timestamp | Mode | Category & Issue | Expected vs Actual | Note |
+| :--- | :--- | :--- | :--- | :--- |
+| 2026-11-30 21:12:08 | Normal (None ε=0.0) | - -> - | `-` vs `-` | wrong gesture detected |
+| 2026-11-30 21:12:28 | Normal (None ε=0.0) | - -> - | `-` vs `-` | mood contagion |
+| 2026-11-30 21:12:54 | Normal (None ε=0.0) | - -> - | `-` vs `-` | wrong gesture |
+| 2026-11-30 21:19:18 | Normal (None ε=0.0) | Gesture Recognition -> Misclassified | `-` vs `-` | (no note) |
+
+![User-Reported Failure Breakdown](figures/incident_breakdown.png)
 
 ---
 
@@ -98,5 +111,9 @@ When one companion receives feedback on its half of the screen, a coupling facto
 
 | Timestamp | Report File | Clean | FGSM (ε=0.10) | PGD-7 (ε=0.10) | Defense (FGSM / PGD) |
 | :--- | :--- | :---: | :---: | :---: | :---: |
+| 2026-12-02 21:42:34 | [aura_robustness_report_20261202_214234.md](aura_robustness_report_20261202_214234.md) | - | - | - | - / - |
+| 2026-12-02 21:38:10 | [aura_robustness_report_20261202_213810.md](aura_robustness_report_20261202_213810.md) | 97.5% | 2.5% | 0.0% | 4.0% / 1.3% |
+| 2026-12-02 21:34:30 | [aura_robustness_report_20261202_213430.md](aura_robustness_report_20261202_213430.md) | 97.5% | 2.5% | 0.0% | 4.0% / 1.3% |
+| 2026-12-02 21:32:26 | [aura_robustness_report_20261202_213227.md](aura_robustness_report_20261202_213227.md) | 97.5% | 2.5% | 0.0% | 4.0% / 1.3% |
 | 2026-11-30 21:13:09 | [aura_robustness_report_20261130_211309.md](aura_robustness_report_20261130_211309.md) | 97.5% | 2.5% | 0.0% | 4.0% / 1.3% |
 | 2026-11-30 20:45:09 | [aura_robustness_report_20261130_204509.md](aura_robustness_report_20261130_204509.md) | 97.5% | 2.5% | 0.0% | 4.0% / 1.3% |

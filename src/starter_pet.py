@@ -590,6 +590,8 @@ def main():
     cat_mind = CatMindLLM(persona="cat")
     witch_mind = CatMindLLM(persona="witch") if witch is not None else None
     thought_font = pygame.font.SysFont("consolas", 12, bold=True)
+    from datetime import datetime as _dt_init
+    session_start_str = _dt_init.now().strftime("%Y-%m-%d %H:%M:%S")
     incident_step = 0  # 0=off, 1=category, 2=sub_reason, 3=expected, 4=note
     incident_cat = ""
     incident_sub = ""
@@ -883,6 +885,26 @@ def main():
                     brain_box.log_event("Bandit Policies Reset (Cat & Witch)")
                     chat_box.add_message("System", "🔄 Learned preferences reset to baseline blank slate.", "neutral")
                 elif event.key == pygame.K_e:
+                    import json as _json
+                    from datetime import datetime as _dt
+                    live_stats = {
+                        "session_start": session_start_str,
+                        "timestamp": _dt.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        "fps": round(clock.get_fps(), 1),
+                        "attack_active": fgsm_attack.active,
+                        "attack_name": fgsm_attack.attack_name if fgsm_attack.active else "None",
+                        "epsilon": round(fgsm_attack.epsilon, 3),
+                        "defense_active": temporal_defense.active,
+                        "defense_stats": temporal_defense.get_comparison_stats(),
+                        "cat_decisions": bandit.total_decisions,
+                        "cat_rewards": bandit.total_rewards,
+                        "witch_decisions": witch_bandit.total_decisions if witch is not None else 0,
+                        "witch_rewards": witch_bandit.total_rewards if witch is not None else 0,
+                        "speech_mode": cat_mind.speech_mode,
+                    }
+                    live_path = Path(__file__).resolve().parent.parent / "data" / "live_session_stats.json"
+                    live_path.parent.mkdir(parents=True, exist_ok=True)
+                    live_path.write_text(_json.dumps(live_stats, indent=2), encoding="utf-8")
                     brain_box.log_event("Exporting full report + graphs...")
                     chat_box.add_message("System", "📄 Generating full_evaluation_report.md + timestamped report & graphs...", "happy")
 
@@ -1372,6 +1394,25 @@ def main():
                     pet.set_animation(current_animation, restart=True)
                     tag = "Explore" if is_exploring else "Exploit"
                     brain_box.log_event(f"Decided: {current_animation.upper()} ({tag})")
+
+                # Witch autonomous Explore/Exploit when user is not pointing
+                if witch is not None and detected_gesture not in ("POINT_LEFT", "POINT_RIGHT", "POINT_UP", "POINT_DOWN", "POINT_FRONT", "POINT_BACK"):
+                    w_chosen, w_exploring = witch_bandit.select_action(context=observed_emotion)
+                    witch_action_label = w_chosen
+                    if w_chosen == "jump" and not witch_jumping:
+                        witch_jumping = True
+                        witch_jump_vy = -260.0
+                        witch.set_animation("run-up", restart=True)
+                    elif w_chosen in ("walk", "run"):
+                        import random as _rand
+                        w_dir = _rand.choice(["left", "right", "up", "down"])
+                        w_spd = 140.0 if w_chosen == "run" else 90.0
+                        witch_vx = -w_spd if w_dir == "left" else (w_spd if w_dir == "right" else 0.0)
+                        witch_vy = -w_spd if w_dir == "up" else (w_spd if w_dir == "down" else 0.0)
+                        witch.set_animation(f"{w_chosen}-{w_dir}")
+                    else:
+                        witch_vx, witch_vy = 0.0, 0.0
+                        witch.set_animation(f"idle-{witch_face_dir}")
 
         # ----------------------------------------------------
         # Sprite Movement, Lifecycle & Physics

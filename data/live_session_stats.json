@@ -1,0 +1,25 @@
+{
+  "session_start": "2026-12-02 21:41:31",
+  "timestamp": "2026-12-02 21:42:23",
+  "fps": 22.2,
+  "attack_active": true,
+  "attack_name": "PGD",
+  "epsilon": 0.227,
+  "defense_active": true,
+  "defense_stats": {
+    "active": true,
+    "window_size": 5,
+    "latency_ms": 0.012506290805799238,
+    "fps_cost": 0.01,
+    "attack_only_acc": 100.0,
+    "defended_acc": 84.61538461538461,
+    "attacks_blocked": 0,
+    "last_blocked": false,
+    "history_len": 5
+  },
+  "cat_decisions": 15,
+  "cat_rewards": 4,
+  "witch_decisions": 0,
+  "witch_rewards": 4,
+  "speech_mode": "Online"
+}
