@@ -46,7 +46,6 @@ from chat_box import ChatBox
 from contextual_bandit import ContextualBandit
 from face_expression import FaceExpressionRecognizer
 from pet_animator import PetAnimator
-from witch_animator import WitchAnimator
 from temporal_defense import TemporalSmoothingDefense
 from cat_mind_llm import CatMindLLM
 
@@ -272,9 +271,21 @@ class HandTracker:
 
             # Prefer self-trained CNN if loaded and landmarks are present
             if self.cnn_params is not None and landmarks is not None:
+                # Check if index finger is clearly pointing (extended index, curled middle & ring)
+                w = landmarks[0]
+                def _d(a, b): return ((a.x - b.x)**2 + (a.y - b.y)**2) ** 0.5
+                idx_ext = _d(landmarks[8], w) > _d(landmarks[6], w) * 1.1
+                mid_curled = _d(landmarks[12], w) < _d(landmarks[10], w) * 1.05
+                ring_curled = _d(landmarks[16], w) < _d(landmarks[14], w) * 1.05
+                if idx_ext and mid_curled and ring_curled:
+                    fdx = landmarks[8].x - landmarks[5].x
+                    fdy = landmarks[8].y - landmarks[5].y
+                    if abs(fdx) > abs(fdy) * 1.15:
+                        return landmarks, ("POINT_LEFT" if fdx < 0 else "POINT_RIGHT"), 0.90
+                    return landmarks, ("POINT_UP" if fdy < 0 else "POINT_DOWN"), 0.90
+
                 cnn_name, cnn_score = self._predict_cnn(rgb_cont, landmarks)
                 if cnn_score >= 0.45:
-                    # Refine POINT_* direction using exact index-finger vector (MCP=5 -> Tip=8)
                     if cnn_name.startswith("POINT_"):
                         fdx = landmarks[8].x - landmarks[5].x
                         fdy = landmarks[8].y - landmarks[5].y
@@ -487,38 +498,20 @@ def main():
     hud_font = pygame.font.SysFont("consolas", 12, bold=True)
     bottom_font = pygame.font.SysFont("consolas", 11, bold=True)
 
-    # Pet Animator instances: Cat (autonomous bandit) + Witch (spatial awareness)
+    # Pet Animator instance: Cat (autonomous bandit)
     pet = PetAnimator(target_size=(180, 180))
-    witch_dir = Path(__file__).parent.parent / "assets" / "witch"
-    witch = WitchAnimator(assets_dir=witch_dir, target_size=(230, 230)) if witch_dir.exists() else None
-    is_witch = witch is not None
-
-    # Spatial awareness state for Witch
-    witch_x = float(cam_x + int(cam_w * 0.65))
-    witch_y = float(cam_y + int(cam_h * 0.72))
-    witch_vx = 0.0
-    witch_vy = 0.0
-    witch_jumping = False
-    witch_jump_vy = 0.0
-    witch_jump_offset = 0.0
-    point_hold_time = 0.0
-    last_point_gesture = "NONE"
+    witch = None
+    witch_bandit = None
+    witch_mind = None
     witch_action_label = "idle"
-    witch_face_dir = "down"
-    witch_face_candidate = "down"
-    witch_face_timer = 0.0
+    witch_x, witch_y, witch_vx, witch_vy = 0.0, 0.0, 0.0, 0.0
+    witch_jumping, witch_jump_vy, witch_jump_offset = False, 0.0, 0.0
 
-    # Initialize Autonomous Contextual Bandits (separate learned preferences for Cat & Witch)
+    # Initialize Autonomous Contextual Bandit (Cat)
     bandit = ContextualBandit(
         actions=["idle", "walk", "run", "jump_fall", "slide"],
         contexts=["happy", "sad", "surprised", "fearful", "neutral"],
         epsilon=0.15,
-    )
-    witch_bandit = ContextualBandit(
-        actions=["idle", "walk-left", "walk-right", "walk-up", "walk-down", "run-left", "run-right", "run-up", "run-down", "jump"],
-        contexts=["happy", "sad", "surprised", "fearful", "neutral"],
-        epsilon=0.50,
-        save_path=str(Path(__file__).parent.parent / "data" / "witch_bandit_policy.json"),
     )
 
     # Initialize Face Expression Recognizer with MediaPipe blendshapes
@@ -590,9 +583,8 @@ def main():
     nat_modes = ["OFF", "GAUSSIAN_NOISE", "GAUSSIAN_BLUR", "LOW_BRIGHTNESS"]
     nat_idx = 0
 
-    # Cat & Witch Mind LLM Modules (Inner Monologue & Thoughts)
+    # Cat Mind LLM Module (Inner Monologue & Thoughts)
     cat_mind = CatMindLLM(persona="cat")
-    witch_mind = CatMindLLM(persona="witch") if witch is not None else None
     thought_font = pygame.font.SysFont("consolas", 12, bold=True)
     from datetime import datetime as _dt_init
     session_start_str = _dt_init.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -996,12 +988,9 @@ def main():
             rgb_small = np.clip(rgb_small.astype(np.float32) * 0.45, 0, 255).astype(np.uint8)
             frame = np.clip(frame.astype(np.float32) * 0.45, 0, 255).astype(np.uint8)
 
-        # A. Hand Gesture Tracking (mirrored viewport half: image-left = Cat side, image-right = Witch side)
+        # A. Hand Gesture Tracking
         lm, raw_gesture, g_score = tracker.process(rgb_small)
-        hand_side = "NONE"
-        if lm is not None:
-            hand_cx = (lm[0].x + lm[9].x) / 2.0
-            hand_side = "LEFT" if hand_cx < 0.5 else "RIGHT"
+        hand_side = "LEFT"
 
         if lm and config.SHOW_LANDMARKS:
             tracker.draw_landmarks(frame, lm)

@@ -111,7 +111,7 @@ class FaceExpressionRecognizer:
         mouth_frown = (frown_l + frown_r) / 2.0
         brow_inner_up = bs.get("browInnerUp", 0.0)
         mouth_press = (bs.get("mouthPressLeft", 0.0) + bs.get("mouthPressRight", 0.0)) / 2.0
-        sad_score = (mouth_frown * 0.5) + (brow_inner_up * 0.3) + (mouth_press * 0.2)
+        sad_score = min(1.0, (mouth_frown * 0.65) + (brow_inner_up * 0.35) + (mouth_press * 0.10))
 
         # Surprise / Open Mouth / Raised Brow
         jaw_open = bs.get("jawOpen", 0.0)
@@ -121,11 +121,12 @@ class FaceExpressionRecognizer:
         eye_wide = (bs.get("eyeWideLeft", 0.0) + bs.get("eyeWideRight", 0.0)) / 2.0
         surprise_score = (jaw_open * 0.5) + (brow_outer_up * 0.3) + (eye_wide * 0.2)
 
-        # Fear / Concern
+        # Fear / Concern / Angry (furrowed brows + wide/squinted eyes)
         brow_down_l = bs.get("browDownLeft", 0.0)
         brow_down_r = bs.get("browDownRight", 0.0)
         brow_down = (brow_down_l + brow_down_r) / 2.0
-        fear_score = (brow_inner_up * 0.4) + (eye_wide * 0.3) + (brow_down * 0.3)
+        nose_sneer = (bs.get("noseSneerLeft", 0.0) + bs.get("noseSneerRight", 0.0)) / 2.0
+        fear_score = min(1.0, (brow_down * 0.60) + (brow_inner_up * 0.30) + (eye_wide * 0.25) + (nose_sneer * 0.25))
 
         # Classification decision logic with thresholds
         scores = {
@@ -138,9 +139,9 @@ class FaceExpressionRecognizer:
         # Check for highest emotion above threshold
         best_emotion, best_score = max(scores.items(), key=lambda item: item[1])
 
-        # Baseline threshold to trigger emotion vs neutral
-        THRESHOLD = 0.30
-        if best_score < THRESHOLD:
+        # Per-emotion thresholds (sad/fearful blendshapes have smaller natural magnitudes than smile)
+        thresholds = {"happy": 0.28, "surprised": 0.28, "sad": 0.24, "fearful": 0.23}
+        if best_score < thresholds.get(best_emotion, 0.28):
             detected_emotion = "neutral"
             conf = 1.0 - best_score
         else:
