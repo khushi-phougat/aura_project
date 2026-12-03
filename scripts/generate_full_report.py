@@ -341,14 +341,9 @@ def main():
     has_bandit_fig = plot_rq3_bandit(
         BANDIT_PATH,
         FIG_DIR / "rq3_bandit_qvalues.png",
-        title="RQ3 (Cat): Contextual Bandit Learned Action Preferences",
+        title="RQ3: Contextual Bandit Learned Action Preferences",
     )
-    witch_bandit_path = BANDIT_PATH.parent / "witch_bandit_policy.json"
-    has_witch_bandit_fig = plot_rq3_bandit(
-        witch_bandit_path,
-        FIG_DIR / "rq3_witch_bandit_qvalues.png",
-        title="RQ3 (Witch): Contextual Bandit Learned Action Preferences",
-    )
+    has_witch_bandit_fig = False
     contagion_stats = evaluate_and_plot_contagion(FIG_DIR / "mood_contagion.png")
 
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -358,26 +353,11 @@ def main():
     )
 
     bandit_section = (
-        "### Cat Learned Policy\n![RQ3 Cat Contextual Bandit Q-Values](figures/rq3_bandit_qvalues.png)\n"
+        "![RQ3 Contextual Bandit Q-Values](figures/rq3_bandit_qvalues.png)\n"
         if has_bandit_fig
         else "_No `data/bandit_policy.json` Q-table found._\n"
     )
-    if has_witch_bandit_fig:
-        bandit_section += "\n### Witch Learned Policy\n![RQ3 Witch Contextual Bandit Q-Values](figures/rq3_witch_bandit_qvalues.png)\n"
-    contagion_section = f"""
----
-
-## 5. Multi-Agent Mood & Learning Contagion (Cat ↔ Witch)
-
-When one companion receives feedback on its half of the screen, a coupling factor $\\alpha = 0.25$ transfers dampened mood/reward spillover to the other companion's bandit policy:
-
-| Condition | Witch $\\Delta Q$ (50 Cat Rewards) | Final Witch $Q$ |
-| :--- | :---: | :---: |
-| **Isolated ($\\alpha = 0.0$)** | `+{contagion_stats['drift_iso']:.3f}` | `0.200` |
-| **Contagion ($\\alpha = 0.25$)** | **`+{contagion_stats['drift_con']:.3f}`** | **`{contagion_stats['final_witch_q']:.3f}`** |
-
-![Multi-Agent Mood Contagion](figures/mood_contagion.png)
-"""
+    contagion_section = ""
 
     nat_rows = "\n".join(
         f"| Level {s} | {nat_stats['gaussian_noise'][i]*100:.1f}% | {nat_stats['gaussian_blur'][i]*100:.1f}% | {nat_stats['brightness_shift'][i]*100:.1f}% |"

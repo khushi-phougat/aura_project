@@ -49,7 +49,6 @@ GESTURE_KEYS = {
     "s": "closed_fist",
     "d": "thumbs_up",
     "f": "thumbs_down",
-    "g": "whatareyoudoing",
     "e": "point_up",
     "r": "point_down",
     "t": "point_left",

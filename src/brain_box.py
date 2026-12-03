@@ -173,7 +173,7 @@ class BrainBox:
         # ==========================================
         # SECTION 2: CONTEXTUAL BANDIT DECISION
         # ==========================================
-        sec2 = self.font_bold.render("CAT BANDIT", True, self.SECTION_HEADER)
+        sec2 = self.font_bold.render("CONTEXTUAL BANDIT", True, self.SECTION_HEADER)
         surf.blit(sec2, (x_pad, y))
         y += 18
 
@@ -218,7 +218,7 @@ class BrainBox:
         # ==========================================
         # SECTION 3: TOP LEARNED PREFERENCES
         # ==========================================
-        sec3 = self.font_bold.render("CAT PREFERENCES", True, self.SECTION_HEADER)
+        sec3 = self.font_bold.render("LEARNED PREFERENCES", True, self.SECTION_HEADER)
         surf.blit(sec3, (x_pad, y))
         y += 18
 

@@ -233,7 +233,6 @@ class HandTracker:
             "closed_fist": "FIST",
             "thumbs_up": "THUMBS_UP",
             "thumbs_down": "THUMBS_DOWN",
-            "whatareyoudoing": "WHATAREYOUDOING",
             "point_left": "POINT_LEFT",
             "point_right": "POINT_RIGHT",
             "point_up": "POINT_UP",
@@ -243,10 +242,11 @@ class HandTracker:
         }
         return label_map.get(label, label.upper()), conf
 
-    def process(self, rgb_image):
+    def process(self, rgb_image, full_rgb=None):
         """Processes RGB image and returns (landmarks, gesture_name, score)."""
         rgb_cont = np.ascontiguousarray(rgb_image)
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_cont)
+        cnn_src = np.ascontiguousarray(full_rgb) if full_rgb is not None else rgb_cont
 
         if self.recognizer is not None:
             res = self.recognizer.recognize(mp_image)
@@ -271,30 +271,9 @@ class HandTracker:
 
             # Prefer self-trained CNN if loaded and landmarks are present
             if self.cnn_params is not None and landmarks is not None:
-                # Check if index finger is clearly pointing (extended index, curled middle & ring)
-                w = landmarks[0]
-                def _d(a, b): return ((a.x - b.x)**2 + (a.y - b.y)**2) ** 0.5
-                idx_ext = _d(landmarks[8], w) > _d(landmarks[6], w) * 1.1
-                mid_curled = _d(landmarks[12], w) < _d(landmarks[10], w) * 1.05
-                ring_curled = _d(landmarks[16], w) < _d(landmarks[14], w) * 1.05
-                if idx_ext and mid_curled and ring_curled:
-                    fdx = landmarks[8].x - landmarks[5].x
-                    fdy = landmarks[8].y - landmarks[5].y
-                    if abs(fdx) > abs(fdy) * 1.15:
-                        return landmarks, ("POINT_LEFT" if fdx < 0 else "POINT_RIGHT"), 0.90
-                    return landmarks, ("POINT_UP" if fdy < 0 else "POINT_DOWN"), 0.90
-
-                cnn_name, cnn_score = self._predict_cnn(rgb_cont, landmarks)
-                if cnn_score >= 0.45:
-                    if cnn_name.startswith("POINT_"):
-                        fdx = landmarks[8].x - landmarks[5].x
-                        fdy = landmarks[8].y - landmarks[5].y
-                        if abs(fdx) > abs(fdy) * 1.15:
-                            cnn_name = "POINT_LEFT" if fdx < 0 else "POINT_RIGHT"
-                        elif abs(fdy) > abs(fdx) * 1.15:
-                            cnn_name = "POINT_UP" if fdy < 0 else "POINT_DOWN"
+                cnn_name, cnn_score = self._predict_cnn(cnn_src, landmarks)
+                if cnn_name != "WHATAREYOUDOING" and cnn_score >= 0.55:
                     return landmarks, cnn_name, cnn_score
-                return landmarks, "NONE", cnn_score
 
             # If gesture recognizer is unsure (e.g. None or low score), try heuristic on landmarks
             if gesture_name in ("NONE", "None") and landmarks is not None:
@@ -580,6 +559,8 @@ def main():
     pgd_mode = False
     fgsm_hurt_cooldown = 0.0  # cooldown to avoid spamming hurt animation
     temporal_defense = TemporalSmoothingDefense(window_size=5)
+    env_modes = ["NONE", "LOW_LIGHT", "BLUR", "GAUSSIAN_NOISE"]
+    env_mode_idx = 0
     nat_modes = ["OFF", "GAUSSIAN_NOISE", "GAUSSIAN_BLUR", "LOW_BRIGHTNESS"]
     nat_idx = 0
 
@@ -876,6 +857,11 @@ def main():
                     brain_box.log_event(f"Temporal Defense {status_str} (5-frame)")
                     chat_box.add_message("System", f"🛡️ Temporal Defense {status_str}", "happy" if def_state else "neutral")
                 elif event.key == pygame.K_n:
+                    env_mode_idx = (env_mode_idx + 1) % len(env_modes)
+                    cur_env = env_modes[env_mode_idx]
+                    brain_box.log_event(f"Env Perturbation: {cur_env}")
+                    chat_box.add_message("System", f"🌫️ Real-World Condition: {cur_env}", "neutral")
+                elif event.key == pygame.K_n:
                     nat_idx = (nat_idx + 1) % len(nat_modes)
                     n_mode = nat_modes[nat_idx]
                     brain_box.log_event(f"Natural Perturbation: {n_mode}")
@@ -954,6 +940,20 @@ def main():
         small_frame = cv2.resize(frame, (proc_w, proc_h))
         rgb_small = cv2.cvtColor(small_frame, cv2.COLOR_BGR2RGB)
 
+        # Apply real-world environmental perturbation ([N] key)
+        cur_env = env_modes[env_mode_idx]
+        if cur_env == "LOW_LIGHT":
+            rgb_small = np.clip(rgb_small.astype(np.float32) * 0.40, 0, 255).astype(np.uint8)
+            frame = np.clip(frame.astype(np.float32) * 0.40, 0, 255).astype(np.uint8)
+        elif cur_env == "BLUR":
+            rgb_small = cv2.GaussianBlur(rgb_small, (9, 9), 0)
+            frame = cv2.GaussianBlur(frame, (11, 11), 0)
+        elif cur_env == "GAUSSIAN_NOISE":
+            g_noise = np.random.normal(0, 22, rgb_small.shape).astype(np.float32)
+            rgb_small = np.clip(rgb_small.astype(np.float32) + g_noise, 0, 255).astype(np.uint8)
+            f_noise = np.random.normal(0, 22, frame.shape).astype(np.float32)
+            frame = np.clip(frame.astype(np.float32) + f_noise, 0, 255).astype(np.uint8)
+
         # Apply FGSM adversarial noise to the processing frame (before gesture recognition)
         # 1. First, check perception on the clean frame when FGSM is active to establish ground truth
         clean_lm = None
@@ -988,8 +988,9 @@ def main():
             rgb_small = np.clip(rgb_small.astype(np.float32) * 0.45, 0, 255).astype(np.uint8)
             frame = np.clip(frame.astype(np.float32) * 0.45, 0, 255).astype(np.uint8)
 
-        # A. Hand Gesture Tracking
-        lm, raw_gesture, g_score = tracker.process(rgb_small)
+        # A. Hand Gesture Tracking (crop CNN from full 640x480 RGB frame for training-matched detail)
+        full_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        lm, raw_gesture, g_score = tracker.process(rgb_small, full_rgb=full_rgb)
         hand_side = "LEFT"
 
         if lm and config.SHOW_LANDMARKS:
@@ -1046,8 +1047,9 @@ def main():
                 pet.set_mood_tint((255, 80, 80))
                 if witch is not None:
                     witch.set_mood_tint((255, 80, 80))
-                brain_box.log_event(f"FGSM flipped {clean_gesture} -> {raw_gesture}! Pets hurt!")
+                brain_box.log_event(f"FGSM flipped {clean_gesture} -> {raw_gesture}! Cat hurt!")
                 chat_box.add_message("Pet", f"*hisses* Vision distorted! ({clean_gesture} broke)", "fearful")
+                cat_mind.request_thought(emotion=observed_emotion, action=current_animation, under_attack=True)
             elif defense_blocked_attack and emotion_overlay == "HURT":
                 # When defense succeeds, cancel hurt state and restore cat to normal behavior immediately
                 emotion_overlay = "NONE"
@@ -1055,10 +1057,9 @@ def main():
                 current_animation = previous_animation if previous_animation else "idle"
                 pet.set_animation(current_animation, restart=True)
                 pet.set_mood_tint((255, 255, 255))
-                if witch is not None:
-                    witch.set_mood_tint((255, 255, 255))
                 brain_box.log_event(f"Defense blocked attack! Cat recovered.")
                 chat_box.add_message("System", f"🛡️ Temporal Defense restored vision to {clean_gesture}!", "happy")
+                cat_mind.request_thought(emotion=observed_emotion, action=current_animation, defense_active=True, defense_blocked=True)
 
         # B. Facial Expression Recognition with MediaPipe FaceLandmarker
         f_emotion, f_conf, blendshapes, face_lms = face_recognizer.process(rgb_small)
@@ -1656,6 +1657,9 @@ def main():
         if emotion_overlay != "NONE":
             o_surf = hud_font.render(f"Reaction: {emotion_overlay} ({overlay_timer:3.1f}s)", True, (0, 0, 0))
             screen.blit(o_surf, (cam_x + 12, cam_y + 76))
+        if cur_env != "NONE":
+            e_surf = hud_font.render(f"Env [N]: {cur_env}", True, (180, 0, 0))
+            screen.blit(e_surf, (cam_x + 12, cam_y + 92))
         if nat_modes[nat_idx] != "OFF":
             n_surf = hud_font.render(f"Natural: {nat_modes[nat_idx]}", True, (0, 0, 0))
             screen.blit(n_surf, (cam_x + 12, cam_y + 92))
