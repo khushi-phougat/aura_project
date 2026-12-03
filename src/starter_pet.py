@@ -587,6 +587,8 @@ def main():
     pgd_mode = False
     fgsm_hurt_cooldown = 0.0  # cooldown to avoid spamming hurt animation
     temporal_defense = TemporalSmoothingDefense(window_size=5)
+    nat_modes = ["OFF", "GAUSSIAN_NOISE", "GAUSSIAN_BLUR", "LOW_BRIGHTNESS"]
+    nat_idx = 0
 
     # Cat & Witch Mind LLM Modules (Inner Monologue & Thoughts)
     cat_mind = CatMindLLM(persona="cat")
@@ -881,6 +883,11 @@ def main():
                     status_str = "ENABLED" if def_state else "DISABLED"
                     brain_box.log_event(f"Temporal Defense {status_str} (5-frame)")
                     chat_box.add_message("System", f"🛡️ Temporal Defense {status_str}", "happy" if def_state else "neutral")
+                elif event.key == pygame.K_n:
+                    nat_idx = (nat_idx + 1) % len(nat_modes)
+                    n_mode = nat_modes[nat_idx]
+                    brain_box.log_event(f"Natural Perturbation: {n_mode}")
+                    chat_box.add_message("System", f"📷 Natural Perturbation: {n_mode}", "neutral")
                 elif event.key == pygame.K_r:
                     bandit.reset_policy()
                     witch_bandit.reset_policy()
@@ -974,6 +981,20 @@ def main():
             frame = fgsm_attack.apply(frame)
             if temporal_defense.active:
                 frame = temporal_defense.denoise_frame(frame, method="median", ksize=3)
+
+        # Live Natural Perturbation ([N] key)
+        cur_nat = nat_modes[nat_idx]
+        if cur_nat == "GAUSSIAN_NOISE":
+            noise_s = np.random.normal(0, 22, rgb_small.shape).astype(np.int16)
+            rgb_small = np.clip(rgb_small.astype(np.int16) + noise_s, 0, 255).astype(np.uint8)
+            noise_f = np.random.normal(0, 22, frame.shape).astype(np.int16)
+            frame = np.clip(frame.astype(np.int16) + noise_f, 0, 255).astype(np.uint8)
+        elif cur_nat == "GAUSSIAN_BLUR":
+            rgb_small = cv2.GaussianBlur(rgb_small, (9, 9), 0)
+            frame = cv2.GaussianBlur(frame, (9, 9), 0)
+        elif cur_nat == "LOW_BRIGHTNESS":
+            rgb_small = np.clip(rgb_small.astype(np.float32) * 0.45, 0, 255).astype(np.uint8)
+            frame = np.clip(frame.astype(np.float32) * 0.45, 0, 255).astype(np.uint8)
 
         # A. Hand Gesture Tracking (mirrored viewport half: image-left = Cat side, image-right = Witch side)
         lm, raw_gesture, g_score = tracker.process(rgb_small)
@@ -1646,6 +1667,9 @@ def main():
         if emotion_overlay != "NONE":
             o_surf = hud_font.render(f"Reaction: {emotion_overlay} ({overlay_timer:3.1f}s)", True, (0, 0, 0))
             screen.blit(o_surf, (cam_x + 12, cam_y + 76))
+        if nat_modes[nat_idx] != "OFF":
+            n_surf = hud_font.render(f"Natural: {nat_modes[nat_idx]}", True, (0, 0, 0))
+            screen.blit(n_surf, (cam_x + 12, cam_y + 92))
 
         if incident_step > 0:
             bar_rect = pygame.Rect(cam_x + 12, cam_y + cam_h - 62, cam_w - 24, 34)
