@@ -541,6 +541,7 @@ def main():
         f"| Parameter | Configuration | Notes |\n"
         f"| :--- | :--- | :--- |\n"
         f"| **Attack Mode / Budget ($\\epsilon$)** | `{atk_name}` (`ε = {eps_live}`) | Active: `{ls_data.get('attack_active', False)}` |\n"
+        f"| **Real-World Env Perturbation (`[N]`)** | `{ls_data.get('env_perturbation', 'NONE')}` | Low-Light / Blur / Gaussian Noise |\n"
         f"| **Defense Mechanism** | Recency-Weighted 5-Frame Consensus | Active: `{ls_data.get('defense_active', False)}` |\n"
         f"| **Target Perception Model** | MediaPipe + Custom 11-Class CNN | Cat & Witch Dual-Companion |\n"
         f"| **Downscale Frame Dimensions** | 320 $\\times$ 240 (RGB) | Low-latency edge inference |\n\n"

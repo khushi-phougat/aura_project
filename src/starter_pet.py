@@ -881,6 +881,7 @@ def main():
                         "attack_active": fgsm_attack.active,
                         "attack_name": fgsm_attack.attack_name if fgsm_attack.active else "None",
                         "epsilon": round(fgsm_attack.epsilon, 3),
+                        "env_perturbation": env_modes[env_mode_idx],
                         "defense_active": temporal_defense.active,
                         "defense_stats": temporal_defense.get_comparison_stats(),
                         "cat_decisions": bandit.total_decisions,
